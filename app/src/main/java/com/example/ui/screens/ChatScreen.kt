@@ -1,0 +1,755 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.BugReport
+import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.DeleteSweep
+import androidx.compose.material.icons.outlined.FolderCopy
+import androidx.compose.material.icons.outlined.Science
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.data.ApiProvider
+import com.example.data.ChatMessage
+import com.example.data.MessageRole
+import com.example.data.ReasoningEffort
+import com.example.service.LlmServerStatus
+import com.example.service.LocalLlmState
+import com.example.ui.components.MarkdownMessageContent
+import com.example.ui.components.ThinkingCollapsibleBox
+import com.example.ui.components.ToolApprovalDialog
+import com.example.ui.components.ToolCallStatusCard
+import com.example.ui.theme.CodeLabelStyle
+import com.example.ui.theme.GGCodeTheme
+import com.example.viewmodel.GGCodeUiState
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ChatScreen(
+    uiState: GGCodeUiState,
+    localLlmState: LocalLlmState,
+    onNavigateBack: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onSelectModel: (providerId: String, modelId: String) -> Unit,
+    onSelectReasoningEffort: (ReasoningEffort) -> Unit,
+    onSendMessage: (String) -> Unit,
+    onStopGeneration: () -> Unit,
+    onClearMessages: () -> Unit,
+    onApproveTool: (Boolean) -> Unit,
+    onDenyTool: () -> Unit,
+) {
+    val session = uiState.activeSession
+    val scheme = MaterialTheme.colorScheme
+    val extended = GGCodeTheme.extendedColors
+
+    var inputText by rememberSaveable { mutableStateOf("") }
+    var modelMenuExpanded by remember { mutableStateOf(false) }
+    var commandMenuExpanded by remember { mutableStateOf(false) }
+
+    val listState = rememberLazyListState()
+    val visibleMessages = remember(session?.messages) {
+        session?.messages.orEmpty().filter { it.role != MessageRole.TOOL }
+    }
+
+    LaunchedEffect(visibleMessages.size, visibleMessages.lastOrNull()?.content?.length) {
+        if (visibleMessages.isNotEmpty()) {
+            listState.animateScrollToItem(visibleMessages.lastIndex)
+        }
+    }
+
+    val activeProvider = remember(session?.activeProviderId, uiState.providers) {
+        uiState.providers.firstOrNull { it.id == session?.activeProviderId }
+            ?: uiState.providers.firstOrNull { it.enabled }
+    }
+    val activeModelLabel = remember(session?.activeModelId, activeProvider) {
+        session?.activeModelId?.takeIf { it.isNotBlank() }
+            ?: activeProvider?.selectedModel?.takeIf { it.isNotBlank() }
+            ?: activeProvider?.name
+            ?: "Select Model"
+    }
+
+    Scaffold(
+        modifier = Modifier.fillMaxSize(),
+        containerColor = scheme.background,
+        topBar = {
+            TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = scheme.surface),
+                navigationIcon = {
+                    IconButton(
+                        onClick = onNavigateBack,
+                        modifier = Modifier.testTag("chat_back_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back to sessions",
+                        )
+                    }
+                },
+                title = {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = session?.projectName ?: "GG Code",
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Box {
+                            Row(
+                                modifier = Modifier
+                                    .clickable { modelMenuExpanded = true }
+                                    .testTag("model_switcher_button"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                if (activeProvider?.isLocalOffline == true &&
+                                    localLlmState.status == LlmServerStatus.LIVE
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(extended.liveStatus),
+                                    )
+                                }
+                                Text(
+                                    text = activeModelLabel,
+                                    style = CodeLabelStyle,
+                                    color = scheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.widthIn(max = 180.dp),
+                                )
+                                Icon(
+                                    imageVector = Icons.Filled.ArrowDropDown,
+                                    contentDescription = "Switch model",
+                                    tint = scheme.primary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+
+                            ModelSwitcherDropdown(
+                                expanded = modelMenuExpanded,
+                                providers = uiState.providers,
+                                localLlmState = localLlmState,
+                                onDismiss = { modelMenuExpanded = false },
+                                onSelect = { providerId, modelId ->
+                                    modelMenuExpanded = false
+                                    onSelectModel(providerId, modelId)
+                                },
+                            )
+                        }
+                    }
+                },
+                actions = {
+                    if (visibleMessages.isNotEmpty()) {
+                        IconButton(
+                            onClick = onClearMessages,
+                            modifier = Modifier.testTag("clear_chat_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.DeleteSweep,
+                                contentDescription = "Clear conversation",
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = onOpenSettings,
+                        modifier = Modifier.testTag("chat_settings_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Settings,
+                            contentDescription = "Open settings",
+                        )
+                    }
+                },
+            )
+        },
+        bottomBar = {
+            Surface(
+                color = scheme.surface,
+                tonalElevation = 2.dp,
+                border = BorderStroke(1.dp, scheme.outlineVariant),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .imePadding(),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    // Reasoning Effort selector & Slash command menu
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Effort:",
+                            style = CodeLabelStyle,
+                            color = scheme.onSurfaceVariant,
+                        )
+                        val activeEffort = session?.reasoningEffort ?: ReasoningEffort.AUTO
+                        ReasoningEffort.entries.forEach { effort ->
+                            FilterChip(
+                                selected = activeEffort == effort,
+                                onClick = { onSelectReasoningEffort(effort) },
+                                label = {
+                                    Text(
+                                        text = effort.label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                    )
+                                },
+                                modifier = Modifier.testTag("effort_chip_${effort.name.lowercase()}"),
+                            )
+                        }
+
+                        Box {
+                            FilterChip(
+                                selected = false,
+                                onClick = { commandMenuExpanded = true },
+                                label = {
+                                    Text(
+                                        text = "/ Cmds",
+                                        style = MaterialTheme.typography.labelSmall,
+                                    )
+                                },
+                                modifier = Modifier.testTag("slash_commands_button"),
+                            )
+                            DropdownMenu(
+                                expanded = commandMenuExpanded,
+                                onDismissRequest = { commandMenuExpanded = false },
+                            ) {
+                                uiState.customCommands.forEach { cmd ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Column {
+                                                Text(cmd.trigger, style = MaterialTheme.typography.labelLarge)
+                                                if (cmd.description.isNotBlank()) {
+                                                    Text(
+                                                        text = cmd.description,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = scheme.onSurfaceVariant,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                            }
+                                        },
+                                        onClick = {
+                                            commandMenuExpanded = false
+                                            inputText = if (inputText.isBlank()) {
+                                                cmd.trigger
+                                            } else {
+                                                "${cmd.trigger} $inputText"
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Input field + Send/Stop button
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = inputText,
+                            onValueChange = { inputText = it },
+                            placeholder = {
+                                Text(
+                                    text = "Ask GG Code or type /init…",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                            },
+                            minLines = 1,
+                            maxLines = 5,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("chat_prompt_input"),
+                        )
+
+                        if (uiState.isGenerating) {
+                            FilledIconButton(
+                                onClick = onStopGeneration,
+                                colors = IconButtonDefaults.filledIconButtonColors(
+                                    containerColor = scheme.errorContainer,
+                                    contentColor = scheme.onErrorContainer,
+                                ),
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("stop_generation_button"),
+                            ) {
+                                Icon(Icons.Filled.Stop, contentDescription = "Stop generating")
+                            }
+                        } else {
+                            FilledIconButton(
+                                onClick = {
+                                    val prompt = inputText.trim()
+                                    if (prompt.isNotEmpty()) {
+                                        inputText = ""
+                                        onSendMessage(prompt)
+                                    }
+                                },
+                                enabled = inputText.isNotBlank(),
+                                colors = IconButtonDefaults.filledIconButtonColors(
+                                    containerColor = scheme.primary,
+                                    contentColor = scheme.onPrimary,
+                                ),
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("send_prompt_button"),
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send prompt")
+                            }
+                        }
+                    }
+                }
+            }
+        },
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            // Workspace info bar & fallback notice
+            if (!session?.projectPath.isNullOrBlank() || uiState.projectSkills.isNotEmpty()) {
+                Surface(
+                    color = scheme.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = session?.projectPath.orEmpty(),
+                            style = CodeLabelStyle,
+                            color = scheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (uiState.projectSkills.isNotEmpty()) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "${uiState.projectSkills.size} project skills",
+                                style = CodeLabelStyle,
+                                color = scheme.secondary,
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (!uiState.lastProviderNotice.isNullOrBlank()) {
+                Surface(
+                    color = scheme.tertiaryContainer,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = uiState.lastProviderNotice,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.onTertiaryContainer,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                    )
+                }
+            }
+
+            if (visibleMessages.isEmpty()) {
+                ChatEmptySuggestions(
+                    projectName = session?.projectName ?: "Workspace",
+                    onSelectSuggestion = { suggestion ->
+                        onSendMessage(suggestion)
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .widthIn(max = 680.dp),
+                )
+            } else {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .widthIn(max = 720.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    items(visibleMessages, key = { it.id }) { message ->
+                        ChatMessageItem(message = message)
+                    }
+                }
+            }
+        }
+    }
+
+    uiState.pendingToolApproval?.let { pending ->
+        ToolApprovalDialog(
+            pending = pending,
+            onApprove = onApproveTool,
+            onDeny = onDenyTool,
+        )
+    }
+}
+
+@Composable
+private fun ModelSwitcherDropdown(
+    expanded: Boolean,
+    providers: List<ApiProvider>,
+    localLlmState: LocalLlmState,
+    onDismiss: () -> Unit,
+    onSelect: (providerId: String, modelId: String) -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val extended = GGCodeTheme.extendedColors
+    val enabledProviders = providers.filter { it.enabled }.sortedBy { it.priorityOrder }
+
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        modifier = Modifier.widthIn(min = 240.dp, max = 320.dp),
+    ) {
+        if (enabledProviders.isEmpty()) {
+            DropdownMenuItem(
+                text = { Text("No enabled providers — open Settings") },
+                onClick = onDismiss,
+            )
+            return@DropdownMenu
+        }
+
+        enabledProviders.forEachIndexed { pIdx, provider ->
+            if (pIdx > 0) HorizontalDivider()
+            val headerSuffix = if (provider.isLocalOffline) {
+                " · ${localLlmState.status.displayLabel}"
+            } else {
+                ""
+            }
+            Text(
+                text = "${provider.name}$headerSuffix",
+                style = MaterialTheme.typography.labelMedium,
+                color = if (provider.isLocalOffline && localLlmState.status == LlmServerStatus.LIVE) {
+                    extended.liveStatus
+                } else {
+                    scheme.secondary
+                },
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            )
+
+            val candidateModels = provider.models
+                .ifEmpty {
+                    listOf(
+                        provider.selectedModel.ifBlank {
+                            if (provider.isLocalOffline) "local-gguf-model" else "default-model"
+                        },
+                    )
+                }
+                .take(12)
+
+            candidateModels.forEach { modelId ->
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = modelId,
+                            style = CodeLabelStyle,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    onClick = { onSelect(provider.id, modelId) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatEmptySuggestions(
+    projectName: String,
+    onSelectSuggestion: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val suggestions = remember {
+        listOf(
+            Triple("Explain this project", Icons.Outlined.FolderCopy, "Inspect architecture & entry points"),
+            Triple("Find and fix bugs", Icons.Outlined.BugReport, "Audit files for crashes & logic errors"),
+            Triple("Write tests for this code", Icons.Outlined.Science, "Generate unit tests for core logic"),
+            Triple("/init", Icons.Outlined.Terminal, "Scan workspace files & build summary"),
+        )
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(horizontal = 20.dp, vertical = 28.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Surface(
+            shape = MaterialTheme.shapes.large,
+            color = scheme.primaryContainer,
+            modifier = Modifier.size(56.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Outlined.AutoAwesome,
+                    contentDescription = "GG Code Agent",
+                    tint = scheme.onPrimaryContainer,
+                    modifier = Modifier.size(28.dp),
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(14.dp))
+        Text(
+            text = projectName,
+            style = MaterialTheme.typography.headlineSmall,
+            color = scheme.onBackground,
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            text = "Ready to read, analyze, and edit files in your local workspace.",
+            style = MaterialTheme.typography.bodySmall,
+            color = scheme.onSurfaceVariant,
+        )
+        Spacer(modifier = Modifier.height(22.dp))
+
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            suggestions.forEach { (prompt, icon, subtitle) ->
+                SuggestionActionCard(
+                    title = prompt,
+                    subtitle = subtitle,
+                    icon = icon,
+                    onClick = { onSelectSuggestion(prompt) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SuggestionActionCard(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    onClick: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = scheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, scheme.outlineVariant),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .testTag("suggestion_${title.lowercase().replace(" ", "_").replace("/", "cmd_")}"),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = title,
+                tint = scheme.primary,
+                modifier = Modifier.size(20.dp),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = scheme.onSurface,
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatMessageItem(message: ChatMessage) {
+    val scheme = MaterialTheme.colorScheme
+
+    if (message.role == MessageRole.USER) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
+        ) {
+            Surface(
+                shape = MaterialTheme.shapes.large,
+                color = scheme.primaryContainer,
+                modifier = Modifier.widthIn(max = 520.dp),
+            ) {
+                Text(
+                    text = message.content,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = scheme.onPrimaryContainer,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                )
+            }
+        }
+        return
+    }
+
+    // Assistant bubble
+    Surface(
+        shape = MaterialTheme.shapes.large,
+        color = if (message.isError) scheme.errorContainer.copy(alpha = 0.45f) else scheme.surfaceContainerLow,
+        border = BorderStroke(
+            1.dp,
+            if (message.isError) scheme.error else scheme.outlineVariant,
+        ),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Code,
+                        contentDescription = "Assistant",
+                        tint = if (message.isError) scheme.error else scheme.primary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = buildString {
+                            append(message.providerName?.takeIf { it.isNotBlank() } ?: "GG Code")
+                            if (!message.modelId.isNullOrBlank()) {
+                                append(" · ")
+                                append(message.modelId)
+                            }
+                        },
+                        style = CodeLabelStyle,
+                        color = if (message.isError) scheme.error else scheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                if (message.isStreaming) {
+                    CircularProgressIndicator(
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+            }
+
+            if (message.thinking.isNotBlank()) {
+                ThinkingCollapsibleBox(
+                    thinkingText = message.thinking,
+                    isStreaming = message.isStreaming && message.content.isBlank(),
+                )
+            }
+
+            if (message.content.isNotBlank()) {
+                MarkdownMessageContent(content = message.content)
+            } else if (message.isStreaming && message.thinking.isBlank()) {
+                Text(
+                    text = "Streaming response…",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant,
+                )
+            }
+
+            if (message.toolCalls.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    message.toolCalls.forEach { tc ->
+                        ToolCallStatusCard(toolCall = tc)
+                    }
+                }
+            }
+        }
+    }
+}

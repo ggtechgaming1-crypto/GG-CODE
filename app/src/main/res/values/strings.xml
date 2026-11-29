@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">GG Code</string>
+    <string name="app_tagline">Offline &amp; Hybrid AI Coding Agent</string>
+    <string name="step1_ready_title">GG Code Workspace Ready</string>
+    <string name="step1_ready_subtitle">Step 1 foundation active: Material 3 Obsidian Theme, Manifest permissions, FileProvider, and native offline engine configuration.</string>
+    <string name="status_engine_standby">Engine: Standby · 127.0.0.1:8080</string>
+</resources>

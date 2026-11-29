@@ -1,0 +1,6 @@
+{
+  "name": "GG Code",
+  "description": "Hybrid online and offline on-device AI Coding Agent for Android with local llama.cpp server, OpenAI-compatible providers, project workspace tools, and skills.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

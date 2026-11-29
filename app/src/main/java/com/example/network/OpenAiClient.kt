@@ -1,0 +1,660 @@
+package com.example.network
+
+import com.example.data.AgentToolCall
+import com.example.data.ApiProvider
+import com.example.data.ChatMessage
+import com.example.data.McpServerConfig
+import com.example.data.MessageRole
+import com.example.data.ReasoningEffort
+import com.example.data.Skill
+import com.example.data.ToolCallStatus
+import com.google.gson.JsonArray
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.BufferedReader
+import java.io.IOException
+import java.io.InputStreamReader
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+
+sealed interface StreamEvent {
+    data class ProviderSelected(
+        val provider: ApiProvider,
+        val modelId: String,
+        val fallbackNotice: String? = null,
+    ) : StreamEvent
+
+    data class ThinkingDelta(val text: String) : StreamEvent
+    data class ContentDelta(val text: String) : StreamEvent
+    data class ToolCallsReady(val toolCalls: List<AgentToolCall>) : StreamEvent
+    data object Completed : StreamEvent
+}
+
+class OpenAiClient {
+
+    private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+
+    private val httpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.SECONDS) // Required for long-running SSE streaming
+        .retryOnConnectionFailure(true)
+        .build()
+
+    private val shortClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .build()
+
+    suspend fun fetchModels(provider: ApiProvider): Result<List<String>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val url = "${provider.normalizedBaseUrl()}/models"
+            val requestBuilder = Request.Builder()
+                .url(url)
+                .get()
+                .header("Accept", "application/json")
+
+            applyAuthHeader(requestBuilder, provider)
+
+            shortClient.newCall(requestBuilder.build()).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    val detail = extractApiErrorMessage(body).ifBlank { "HTTP ${response.code}" }
+                    error("Failed to fetch models (${response.code}): $detail")
+                }
+
+                val root = JsonParser.parseString(body).asJsonObject
+                val modelIds = LinkedHashSet<String>()
+
+                // Standard OpenAI format: { "data": [ { "id": "..." } ] }
+                if (root.has("data") && root.get("data").isJsonArray) {
+                    for (element in root.getAsJsonArray("data")) {
+                        val obj = element.takeIf { it.isJsonObject }?.asJsonObject ?: continue
+                        val id = obj.get("id")?.takeIf { !it.isJsonNull }?.asString?.trim()
+                        if (!id.isNullOrEmpty()) modelIds.add(id)
+                    }
+                }
+
+                // llama.cpp / Ollama compatible fallback: { "models": [ { "name": "..." } ] }
+                if (root.has("models") && root.get("models").isJsonArray) {
+                    for (element in root.getAsJsonArray("models")) {
+                        val obj = element.takeIf { it.isJsonObject }?.asJsonObject ?: continue
+                        val name = obj.get("id")?.takeIf { !it.isJsonNull }?.asString?.trim()
+                            ?: obj.get("name")?.takeIf { !it.isJsonNull }?.asString?.trim()
+                        if (!name.isNullOrEmpty()) modelIds.add(name)
+                    }
+                }
+
+                if (modelIds.isEmpty()) {
+                    error("Endpoint responded, but returned no models.")
+                }
+                modelIds.toList().sorted()
+            }
+        }
+    }
+
+    fun streamChatWithFallback(
+        primaryProvider: ApiProvider,
+        requestedModelId: String,
+        allProviders: List<ApiProvider>,
+        autoFallbackEnabled: Boolean,
+        localServerLive: Boolean,
+        projectName: String,
+        projectPath: String,
+        messages: List<ChatMessage>,
+        activeSkills: List<Skill>,
+        activeMcpServers: List<McpServerConfig>,
+        reasoningEffort: ReasoningEffort,
+    ): Flow<StreamEvent> = channelFlow {
+        val candidates = buildProviderQueue(
+            primaryProvider = primaryProvider,
+            allProviders = allProviders,
+            autoFallbackEnabled = autoFallbackEnabled,
+            localServerLive = localServerLive,
+        )
+
+        if (candidates.isEmpty()) {
+            throw IOException("No enabled AI providers are available. Add an API provider or start the offline local server in Settings.")
+        }
+
+        val failureReasons = mutableListOf<String>()
+        var succeeded = false
+        var activeCall: Call? = null
+
+        try {
+            for ((index, candidate) in candidates.withIndex()) {
+                if (!currentCoroutineContext().isActive) break
+
+                val modelId = resolveModelForProvider(
+                    provider = candidate,
+                    requestedModelId = if (candidate.id == primaryProvider.id) requestedModelId else "",
+                )
+                val fallbackNotice = if (index > 0 && failureReasons.isNotEmpty()) {
+                    "Auto-switched to ${candidate.name} (${failureReasons.last()})"
+                } else {
+                    null
+                }
+
+                val systemPrompt = buildSystemPrompt(
+                    projectName = projectName,
+                    projectPath = projectPath,
+                    activeSkills = activeSkills,
+                    activeMcpServers = activeMcpServers,
+                    reasoningEffort = reasoningEffort,
+                )
+
+                val attempt = tryStreamSingleProvider(
+                    provider = candidate,
+                    modelId = modelId,
+                    systemPrompt = systemPrompt,
+                    messages = messages,
+                    includeTools = projectPath.isNotBlank(),
+                    reasoningEffort = reasoningEffort,
+                    onCallCreated = { activeCall = it },
+                    onSelected = {
+                        send(StreamEvent.ProviderSelected(candidate, modelId, fallbackNotice))
+                    },
+                    onThinking = { send(StreamEvent.ThinkingDelta(it)) },
+                    onContent = { send(StreamEvent.ContentDelta(it)) },
+                    onToolCalls = { send(StreamEvent.ToolCallsReady(it)) },
+                )
+
+                if (attempt.isSuccess) {
+                    succeeded = true
+                    send(StreamEvent.Completed)
+                    break
+                } else {
+                    val errorMsg = attempt.exceptionOrNull()?.message ?: "Request failed"
+                    failureReasons.add("${candidate.name}: $errorMsg")
+                    if (!autoFallbackEnabled || index == candidates.lastIndex) {
+                        throw IOException(failureReasons.joinToString(" | "))
+                    }
+                }
+            }
+
+            if (!succeeded && currentCoroutineContext().isActive) {
+                throw IOException(
+                    failureReasons.joinToString(" | ").ifBlank { "All providers failed to respond." },
+                )
+            }
+        } finally {
+            activeCall?.cancel()
+        }
+
+        awaitClose { activeCall?.cancel() }
+    }
+
+    private suspend fun tryStreamSingleProvider(
+        provider: ApiProvider,
+        modelId: String,
+        systemPrompt: String,
+        messages: List<ChatMessage>,
+        includeTools: Boolean,
+        reasoningEffort: ReasoningEffort,
+        onCallCreated: (Call) -> Unit,
+        onSelected: suspend () -> Unit,
+        onThinking: suspend (String) -> Unit,
+        onContent: suspend (String) -> Unit,
+        onToolCalls: suspend (List<AgentToolCall>) -> Unit,
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        // First try with full features; if HTTP 400 rejects optional fields (tools or reasoning_effort),
+        // retry once cleanly without optional fields so diverse OpenAI-compatible servers still work.
+        val firstAttempt = executeSseCall(
+            provider = provider,
+            modelId = modelId,
+            systemPrompt = systemPrompt,
+            messages = messages,
+            includeTools = includeTools,
+            includeReasoningField = !provider.isLocalOffline && reasoningEffort.apiValue != null,
+            reasoningEffort = reasoningEffort,
+            onCallCreated = onCallCreated,
+            onSelected = onSelected,
+            onThinking = onThinking,
+            onContent = onContent,
+            onToolCalls = onToolCalls,
+        )
+
+        if (firstAttempt.isSuccess) return@withContext firstAttempt
+
+        val ex = firstAttempt.exceptionOrNull()
+        if (ex is HttpStatusException && ex.code == 400 && (includeTools || reasoningEffort.apiValue != null)) {
+            return@withContext executeSseCall(
+                provider = provider,
+                modelId = modelId,
+                systemPrompt = systemPrompt,
+                messages = messages,
+                includeTools = false,
+                includeReasoningField = false,
+                reasoningEffort = reasoningEffort,
+                onCallCreated = onCallCreated,
+                onSelected = onSelected,
+                onThinking = onThinking,
+                onContent = onContent,
+                onToolCalls = onToolCalls,
+            )
+        }
+
+        firstAttempt
+    }
+
+    private suspend fun executeSseCall(
+        provider: ApiProvider,
+        modelId: String,
+        systemPrompt: String,
+        messages: List<ChatMessage>,
+        includeTools: Boolean,
+        includeReasoningField: Boolean,
+        reasoningEffort: ReasoningEffort,
+        onCallCreated: (Call) -> Unit,
+        onSelected: suspend () -> Unit,
+        onThinking: suspend (String) -> Unit,
+        onContent: suspend (String) -> Unit,
+        onToolCalls: suspend (List<AgentToolCall>) -> Unit,
+    ): Result<Unit> = runCatching {
+        val url = "${provider.normalizedBaseUrl()}/chat/completions"
+        val payload = buildRequestBody(
+            modelId = modelId,
+            systemPrompt = systemPrompt,
+            messages = messages,
+            includeTools = includeTools,
+            includeReasoningField = includeReasoningField,
+            reasoningEffort = reasoningEffort,
+        )
+
+        val requestBuilder = Request.Builder()
+            .url(url)
+            .post(payload.toString().toRequestBody(jsonMediaType))
+            .header("Accept", "text/event-stream")
+            .header("Content-Type", "application/json")
+
+        applyAuthHeader(requestBuilder, provider)
+
+        val call = httpClient.newCall(requestBuilder.build())
+        onCallCreated(call)
+
+        call.execute().use { response ->
+            if (!response.isSuccessful) {
+                val errBody = response.body?.string().orEmpty()
+                val detail = extractApiErrorMessage(errBody).ifBlank { response.message }
+                val label = when (response.code) {
+                    429 -> "Rate limited (429): $detail"
+                    401, 403 -> "Auth error (${response.code}): $detail"
+                    else -> "HTTP ${response.code}: $detail"
+                }
+                throw HttpStatusException(response.code, label)
+            }
+
+            onSelected()
+
+            val bodyStream = response.body?.byteStream()
+                ?: throw IOException("Empty streaming response body.")
+
+            val thinkSplitter = StreamingThinkTagSplitter()
+            val toolCallBuilders = LinkedHashMap<Int, PartialToolCall>()
+
+            BufferedReader(InputStreamReader(bodyStream, Charsets.UTF_8)).use { reader ->
+                while (currentCoroutineContext().isActive) {
+                    val rawLine = reader.readLine() ?: break
+                    val line = rawLine.trim()
+                    if (line.isEmpty() || line.startsWith(":")) continue
+
+                    val data = when {
+                        line.startsWith("data:") -> line.removePrefix("data:").trim()
+                        line.startsWith("{") -> line
+                        else -> continue
+                    }
+                    if (data == "[DONE]") break
+
+                    val chunk = runCatching { JsonParser.parseString(data).asJsonObject }.getOrNull()
+                        ?: continue
+
+                    if (chunk.has("error") && !chunk.get("error").isJsonNull) {
+                        val errMsg = extractApiErrorMessage(chunk.toString())
+                        throw IOException(errMsg.ifBlank { "Stream error from provider." })
+                    }
+
+                    val choices = chunk.getAsJsonArray("choices") ?: continue
+                    if (choices.size() == 0) continue
+                    val firstChoice = choices[0].asJsonObject
+                    val delta = firstChoice.getAsJsonObject("delta")
+                        ?: firstChoice.getAsJsonObject("message")
+                        ?: continue
+
+                    // Dedicated reasoning field (DeepSeek / Qwen / OpenRouter)
+                    val reasoningChunk = delta.get("reasoning_content")?.takeIf { !it.isJsonNull }?.asString
+                        ?: delta.get("reasoning")?.takeIf { !it.isJsonNull }?.asString
+                    if (!reasoningChunk.isNullOrEmpty()) {
+                        onThinking(reasoningChunk)
+                    }
+
+                    // Standard text content (also parses inline <think>...</think> tags live)
+                    val contentChunk = delta.get("content")?.takeIf { !it.isJsonNull }?.asString
+                    if (!contentChunk.isNullOrEmpty()) {
+                        val (thoughtPart, visiblePart) = thinkSplitter.feed(contentChunk)
+                        if (thoughtPart.isNotEmpty()) onThinking(thoughtPart)
+                        if (visiblePart.isNotEmpty()) onContent(visiblePart)
+                    }
+
+                    // Streamed OpenAI tool calls
+                    val tcArray = delta.getAsJsonArray("tool_calls")
+                    if (tcArray != null) {
+                        for (tcElement in tcArray) {
+                            val tcObj = tcElement.takeIf { it.isJsonObject }?.asJsonObject ?: continue
+                            val idx = tcObj.get("index")?.takeIf { !it.isJsonNull }?.asInt ?: 0
+                            val builder = toolCallBuilders.getOrPut(idx) { PartialToolCall() }
+
+                            tcObj.get("id")?.takeIf { !it.isJsonNull }?.asString?.takeIf { it.isNotBlank() }?.let {
+                                builder.id = it
+                            }
+                            val fnObj = tcObj.getAsJsonObject("function")
+                            if (fnObj != null) {
+                                fnObj.get("name")?.takeIf { !it.isJsonNull }?.asString?.let {
+                                    builder.name.append(it)
+                                }
+                                fnObj.get("arguments")?.takeIf { !it.isJsonNull }?.asString?.let {
+                                    builder.arguments.append(it)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Flush any buffered partial tag text
+            val (tailThought, tailVisible) = thinkSplitter.flush()
+            if (tailThought.isNotEmpty()) onThinking(tailThought)
+            if (tailVisible.isNotEmpty()) onContent(tailVisible)
+
+            if (toolCallBuilders.isNotEmpty()) {
+                val finalizedCalls = toolCallBuilders.entries
+                    .sortedBy { it.key }
+                    .mapNotNull { (_, partial) ->
+                        val fnName = partial.name.toString().trim()
+                        if (fnName.isEmpty()) return@mapNotNull null
+                        val argsStr = partial.arguments.toString().ifBlank { "{}" }
+                        val (targetPath, preview) = AgentFileTools.parseToolCallPreview(fnName, argsStr)
+                        AgentToolCall(
+                            id = partial.id.ifBlank { "call_${UUID.randomUUID().toString().take(8)}" },
+                            name = fnName,
+                            argumentsJson = argsStr,
+                            targetPath = targetPath,
+                            previewContent = preview,
+                            status = ToolCallStatus.PENDING_APPROVAL,
+                        )
+                    }
+                if (finalizedCalls.isNotEmpty()) {
+                    onToolCalls(finalizedCalls)
+                }
+            }
+        }
+    }
+
+    private fun buildRequestBody(
+        modelId: String,
+        systemPrompt: String,
+        messages: List<ChatMessage>,
+        includeTools: Boolean,
+        includeReasoningField: Boolean,
+        reasoningEffort: ReasoningEffort,
+    ): JsonObject {
+        val messagesArray = JsonArray().apply {
+            add(
+                JsonObject().apply {
+                    addProperty("role", "system")
+                    addProperty("content", systemPrompt)
+                },
+            )
+
+            for (msg in messages) {
+                if (msg.isError && msg.content.isBlank()) continue
+                when (msg.role) {
+                    MessageRole.SYSTEM -> {
+                        add(
+                            JsonObject().apply {
+                                addProperty("role", "system")
+                                addProperty("content", msg.content)
+                            },
+                        )
+                    }
+                    MessageRole.USER -> {
+                        add(
+                            JsonObject().apply {
+                                addProperty("role", "user")
+                                addProperty("content", msg.content)
+                            },
+                        )
+                    }
+                    MessageRole.ASSISTANT -> {
+                        val obj = JsonObject().apply {
+                            addProperty("role", "assistant")
+                            if (msg.content.isNotEmpty()) {
+                                addProperty("content", msg.content)
+                            } else if (msg.toolCalls.isEmpty()) {
+                                addProperty("content", "")
+                            }
+                            if (msg.toolCalls.isNotEmpty()) {
+                                val tcArray = JsonArray()
+                                msg.toolCalls.forEach { tc ->
+                                    tcArray.add(
+                                        JsonObject().apply {
+                                            addProperty("id", tc.id)
+                                            addProperty("type", "function")
+                                            add(
+                                                "function",
+                                                JsonObject().apply {
+                                                    addProperty("name", tc.name)
+                                                    addProperty("arguments", tc.argumentsJson)
+                                                },
+                                            )
+                                        },
+                                    )
+                                }
+                                add("tool_calls", tcArray)
+                            }
+                        }
+                        add(obj)
+                    }
+                    MessageRole.TOOL -> {
+                        add(
+                            JsonObject().apply {
+                                addProperty("role", "tool")
+                                addProperty("tool_call_id", msg.toolCallId ?: "call_unknown")
+                                if (!msg.toolName.isNullOrBlank()) {
+                                    addProperty("name", msg.toolName)
+                                }
+                                addProperty("content", msg.content)
+                            },
+                        )
+                    }
+                }
+            }
+        }
+
+        return JsonObject().apply {
+            addProperty("model", modelId)
+            add("messages", messagesArray)
+            addProperty("stream", true)
+            if (includeTools) {
+                add("tools", AgentFileTools.toolDefinitionsJson())
+                addProperty("tool_choice", "auto")
+            }
+            if (includeReasoningField && reasoningEffort.apiValue != null) {
+                addProperty("reasoning_effort", reasoningEffort.apiValue)
+            }
+        }
+    }
+
+    private fun buildSystemPrompt(
+        projectName: String,
+        projectPath: String,
+        activeSkills: List<Skill>,
+        activeMcpServers: List<McpServerConfig>,
+        reasoningEffort: ReasoningEffort,
+    ): String = buildString {
+        appendLine("You are GG Code, an expert senior software engineering coding agent running on Android.")
+        appendLine("Provide accurate, complete, copy-paste-ready code without placeholders or TODOs.")
+        if (projectName.isNotBlank()) {
+            appendLine("Active Project Name: $projectName")
+        }
+        if (projectPath.isNotBlank()) {
+            appendLine("Active Local Workspace Path: $projectPath")
+            appendLine("You have built-in workspace tools: list_files, read_file, and write_file.")
+            appendLine("Always inspect existing files before modifying them, and use relative paths inside the workspace.")
+        }
+
+        when (reasoningEffort) {
+            ReasoningEffort.LOW -> appendLine("Reasoning Effort: Low — be direct and concise.")
+            ReasoningEffort.MEDIUM -> appendLine("Reasoning Effort: Medium — think carefully about edge cases before answering.")
+            ReasoningEffort.HIGH -> appendLine("Reasoning Effort: High — analyze architecture, bugs, and edge cases deeply before writing code.")
+            ReasoningEffort.AUTO -> Unit
+        }
+
+        val enabledSkills = activeSkills.filter { it.enabled && it.instructions.isNotBlank() }
+        if (enabledSkills.isNotEmpty()) {
+            appendLine("\nActive Coding Skills:")
+            enabledSkills.forEach { skill ->
+                appendLine("- [${skill.name}]: ${skill.instructions}")
+            }
+        }
+
+        val enabledMcp = activeMcpServers.filter { it.enabled && it.url.isNotBlank() }
+        if (enabledMcp.isNotEmpty()) {
+            appendLine("\nConfigured Remote MCP Servers:")
+            enabledMcp.forEach { mcp ->
+                appendLine("- ${mcp.name}: ${mcp.url}")
+            }
+        }
+    }.trim()
+
+    private fun buildProviderQueue(
+        primaryProvider: ApiProvider,
+        allProviders: List<ApiProvider>,
+        autoFallbackEnabled: Boolean,
+        localServerLive: Boolean,
+    ): List<ApiProvider> {
+        val result = mutableListOf<ApiProvider>()
+        if (primaryProvider.enabled) {
+            result.add(primaryProvider)
+        }
+        if (autoFallbackEnabled) {
+            allProviders
+                .filter { it.enabled && it.id != primaryProvider.id }
+                .sortedBy { it.priorityOrder }
+                .forEach { candidate ->
+                    if (!candidate.isLocalOffline || localServerLive) {
+                        result.add(candidate)
+                    }
+                }
+        }
+        return result
+    }
+
+    private fun resolveModelForProvider(
+        provider: ApiProvider,
+        requestedModelId: String,
+    ): String {
+        if (requestedModelId.isNotBlank()) return requestedModelId
+        if (provider.selectedModel.isNotBlank()) return provider.selectedModel
+        if (provider.models.isNotEmpty()) return provider.models.first()
+        return if (provider.isLocalOffline) "local-gguf-model" else "gpt-4o-mini"
+    }
+
+    private fun applyAuthHeader(builder: Request.Builder, provider: ApiProvider) {
+        val key = provider.apiKey.trim()
+        if (key.isNotEmpty() && key != "local-no-key") {
+            builder.header("Authorization", "Bearer $key")
+        }
+    }
+
+    private fun extractApiErrorMessage(rawBody: String): String {
+        if (rawBody.isBlank()) return ""
+        return runCatching {
+            val obj = JsonParser.parseString(rawBody).asJsonObject
+            val err = obj.get("error")
+            when {
+                err == null || err.isJsonNull -> rawBody.take(180)
+                err.isJsonObject -> err.asJsonObject.get("message")?.asString ?: rawBody.take(180)
+                else -> err.asString
+            }
+        }.getOrElse { rawBody.take(180) }
+    }
+
+    private class HttpStatusException(val code: Int, message: String) : IOException(message)
+
+    private class PartialToolCall {
+        var id: String = ""
+        val name = StringBuilder()
+        val arguments = StringBuilder()
+    }
+
+    /**
+     * Incrementally splits inline `<think>...</think>` blocks from streamed tokens
+     * while safely handling tags broken across chunk boundaries.
+     */
+    private class StreamingThinkTagSplitter {
+        private var inThink = false
+        private val pending = StringBuilder()
+
+        fun feed(chunk: String): Pair<String, String> {
+            pending.append(chunk)
+            val thoughtOut = StringBuilder()
+            val contentOut = StringBuilder()
+
+            while (pending.isNotEmpty()) {
+                val targetTag = if (inThink) "</think>" else "<think>"
+                val foundIndex = pending.indexOf(targetTag)
+                if (foundIndex >= 0) {
+                    val before = pending.substring(0, foundIndex)
+                    if (inThink) thoughtOut.append(before) else contentOut.append(before)
+                    pending.delete(0, foundIndex + targetTag.length)
+                    inThink = !inThink
+                } else {
+                    val keepLen = trailingPartialTagLength(pending, targetTag)
+                    val safeLen = pending.length - keepLen
+                    if (safeLen > 0) {
+                        val safeText = pending.substring(0, safeLen)
+                        if (inThink) thoughtOut.append(safeText) else contentOut.append(safeText)
+                        pending.delete(0, safeLen)
+                    }
+                    break
+                }
+            }
+            return thoughtOut.toString() to contentOut.toString()
+        }
+
+        fun flush(): Pair<String, String> {
+            if (pending.isEmpty()) return "" to ""
+            val remaining = pending.toString()
+            pending.clear()
+            return if (inThink) remaining to "" else "" to remaining
+        }
+
+        private fun trailingPartialTagLength(buffer: CharSequence, tag: String): Int {
+            val maxCheck = minOf(buffer.length, tag.length - 1)
+            for (len in maxCheck downTo 1) {
+                var matched = true
+                for (i in 0 until len) {
+                    if (buffer[buffer.length - len + i] != tag[i]) {
+                        matched = false
+                        break
+                    }
+                }
+                if (matched) return len
+            }
+            return 0
+        }
+    }
+}

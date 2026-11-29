@@ -1,0 +1,939 @@
+package com.example.viewmodel
+
+import android.app.Application
+import android.content.Intent
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.AgentToolCall
+import com.example.data.ApiProvider
+import com.example.data.AppSettings
+import com.example.data.ChatMessage
+import com.example.data.CustomCommand
+import com.example.data.DefaultData
+import com.example.data.McpServerConfig
+import com.example.data.MessageRole
+import com.example.data.PermissionAction
+import com.example.data.PermissionRule
+import com.example.data.ReasoningEffort
+import com.example.data.Session
+import com.example.data.Skill
+import com.example.data.StorageManager
+import com.example.data.ToolCallStatus
+import com.example.network.AgentFileTools
+import com.example.network.OpenAiClient
+import com.example.network.StreamEvent
+import com.example.service.LlmServerStatus
+import com.example.service.LocalLlmService
+import com.example.service.LocalLlmState
+import com.example.ui.theme.ThemeMode
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.UUID
+
+data class PendingToolApproval(
+    val sessionId: String,
+    val messageId: String,
+    val toolCall: AgentToolCall,
+)
+
+data class GGCodeUiState(
+    val settings: AppSettings = AppSettings(),
+    val providers: List<ApiProvider> = emptyList(),
+    val sessions: List<Session> = emptyList(),
+    val activeSessionId: String? = null,
+    val globalSkills: List<Skill> = emptyList(),
+    val projectSkills: List<Skill> = emptyList(),
+    val customCommands: List<CustomCommand> = emptyList(),
+    val mcpServers: List<McpServerConfig> = emptyList(),
+    val permissionRules: List<PermissionRule> = emptyList(),
+    val isGenerating: Boolean = false,
+    val fetchingModelsProviderId: String? = null,
+    val pendingToolApproval: PendingToolApproval? = null,
+    val snackbarMessage: String? = null,
+    val lastProviderNotice: String? = null,
+) {
+    val activeSession: Session?
+        get() = sessions.firstOrNull { it.id == activeSessionId }
+
+    val allActiveSkills: List<Skill>
+        get() = globalSkills + projectSkills
+}
+
+class GGCodeViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val appContext = application.applicationContext
+    private val storage = StorageManager(appContext)
+    private val apiClient = OpenAiClient()
+
+    private val _uiState = MutableStateFlow(loadInitialState())
+    val uiState: StateFlow<GGCodeUiState> = _uiState.asStateFlow()
+
+    val localLlmState: StateFlow<LocalLlmState> = LocalLlmService.serverState
+
+    private var generationJob: Job? = null
+    private var approvalDeferred: CompletableDeferred<Boolean>? = null
+
+    private fun loadInitialState(): GGCodeUiState {
+        return GGCodeUiState(
+            settings = storage.loadSettings(),
+            providers = storage.loadProviders(),
+            sessions = storage.loadSessions(),
+            globalSkills = storage.loadSkills(),
+            customCommands = storage.loadCustomCommands(),
+            mcpServers = storage.loadMcpServers(),
+            permissionRules = storage.loadPermissionRules(),
+        )
+    }
+
+    // --- Sessions ---
+
+    fun createSession(
+        projectName: String,
+        projectPath: String,
+        copyFromPath: String? = null,
+    ): Session {
+        val cleanName = projectName.trim().ifBlank { "Untitled Project" }
+        val cleanPath = projectPath.trim()
+        val state = _uiState.value
+
+        if (!copyFromPath.isNullOrBlank() && cleanPath.isNotBlank()) {
+            viewModelScope.launch(Dispatchers.IO) {
+                val copyResult = storage.copyProjectDirectory(copyFromPath.trim(), cleanPath)
+                copyResult.onSuccess { count ->
+                    showMessage("Copied $count files into $cleanName")
+                    refreshProjectSkillsForPath(cleanPath)
+                }.onFailure { err ->
+                    showMessage("Copy failed: ${err.message}")
+                }
+            }
+        } else if (cleanPath.isNotBlank()) {
+            runCatching { File(cleanPath).mkdirs() }
+        }
+
+        val defaultProvider = pickDefaultProvider(state.providers)
+        val defaultModel = defaultProvider?.selectedModel?.ifBlank {
+            defaultProvider.models.firstOrNull().orEmpty()
+        }
+
+        val newSession = Session(
+            id = UUID.randomUUID().toString(),
+            projectName = cleanName,
+            projectPath = cleanPath,
+            createdAt = System.currentTimeMillis(),
+            updatedAt = System.currentTimeMillis(),
+            activeProviderId = defaultProvider?.id,
+            activeModelId = defaultModel,
+            reasoningEffort = state.settings.defaultReasoningEffort,
+            messages = emptyList(),
+        )
+
+        val updatedSessions = listOf(newSession) + state.sessions
+        storage.saveSessions(updatedSessions)
+        _uiState.update {
+            it.copy(
+                sessions = updatedSessions,
+                activeSessionId = newSession.id,
+            )
+        }
+        refreshProjectSkillsForPath(cleanPath)
+        return newSession
+    }
+
+    fun openSession(sessionId: String) {
+        val target = _uiState.value.sessions.firstOrNull { it.id == sessionId } ?: return
+        _uiState.update { it.copy(activeSessionId = sessionId, lastProviderNotice = null) }
+        refreshProjectSkillsForPath(target.projectPath)
+    }
+
+    fun deleteSession(sessionId: String) {
+        if (_uiState.value.activeSessionId == sessionId) {
+            stopGeneration()
+        }
+        val updated = _uiState.value.sessions.filterNot { it.id == sessionId }
+        storage.saveSessions(updated)
+        _uiState.update {
+            it.copy(
+                sessions = updated,
+                activeSessionId = if (it.activeSessionId == sessionId) null else it.activeSessionId,
+            )
+        }
+    }
+
+    fun updateSessionModel(sessionId: String, providerId: String, modelId: String) {
+        updateSession(sessionId) { session ->
+            session.copy(
+                activeProviderId = providerId,
+                activeModelId = modelId,
+                updatedAt = System.currentTimeMillis(),
+            )
+        }
+        // Also persist selected model on the provider for future sessions
+        val updatedProviders = _uiState.value.providers.map { provider ->
+            if (provider.id == providerId) {
+                val mergedModels = if (modelId.isNotBlank() && modelId !in provider.models) {
+                    listOf(modelId) + provider.models
+                } else {
+                    provider.models
+                }
+                provider.copy(selectedModel = modelId, models = mergedModels)
+            } else {
+                provider
+            }
+        }
+        storage.saveProviders(updatedProviders)
+        _uiState.update { it.copy(providers = updatedProviders) }
+    }
+
+    fun updateSessionReasoningEffort(sessionId: String, effort: ReasoningEffort) {
+        updateSession(sessionId) { it.copy(reasoningEffort = effort) }
+    }
+
+    fun clearSessionMessages(sessionId: String) {
+        stopGeneration()
+        updateSession(sessionId) { it.copy(messages = emptyList(), updatedAt = System.currentTimeMillis()) }
+    }
+
+    // --- Chat & Agentic Tool Execution Loop ---
+
+    fun sendMessage(rawInput: String) {
+        val trimmed = rawInput.trim()
+        if (trimmed.isEmpty()) return
+
+        val state = _uiState.value
+        val session = state.activeSession ?: return
+        if (state.isGenerating) {
+            showMessage("Wait for the current response or tap Stop first.")
+            return
+        }
+
+        val expandedPrompt = expandCustomCommand(trimmed, state.customCommands)
+        val userMessage = ChatMessage(
+            role = MessageRole.USER,
+            content = expandedPrompt,
+            timestamp = System.currentTimeMillis(),
+        )
+
+        appendMessage(session.id, userMessage)
+        runAgentLoop(session.id)
+    }
+
+    private fun expandCustomCommand(
+        input: String,
+        commands: List<CustomCommand>,
+    ): String {
+        if (!input.startsWith("/")) return input
+        val parts = input.split(" ", limit = 2)
+        val trigger = parts[0]
+        val extraArgs = parts.getOrNull(1)?.trim().orEmpty()
+        val matched = commands.firstOrNull { it.trigger.equals(trigger, ignoreCase = true) }
+            ?: return input
+        return if (extraArgs.isEmpty()) {
+            matched.promptTemplate
+        } else {
+            "${matched.promptTemplate}\n\nAdditional context: $extraArgs"
+        }
+    }
+
+    private fun runAgentLoop(sessionId: String) {
+        generationJob?.cancel()
+        generationJob = viewModelScope.launch {
+            _uiState.update { it.copy(isGenerating = true, lastProviderNotice = null) }
+
+            try {
+                for (turn in 0 until MAX_AGENT_TURNS) {
+                    val snapshot = _uiState.value
+                    val currentSession = snapshot.sessions.firstOrNull { it.id == sessionId } ?: break
+
+                    val primaryProvider = resolveSessionProvider(currentSession, snapshot.providers)
+                    if (primaryProvider == null) {
+                        appendMessage(
+                            sessionId,
+                            ChatMessage(
+                                role = MessageRole.ASSISTANT,
+                                content = "No AI provider is enabled. Open Settings to configure an OpenAI-compatible API key or start the Offline Local (Qwen) engine.",
+                                isError = true,
+                            ),
+                        )
+                        break
+                    }
+
+                    val requestedModel = currentSession.activeModelId
+                        ?.takeIf { it.isNotBlank() }
+                        ?: primaryProvider.selectedModel.ifBlank {
+                            primaryProvider.models.firstOrNull().orEmpty()
+                        }
+
+                    val assistantId = UUID.randomUUID().toString()
+                    val placeholder = ChatMessage(
+                        id = assistantId,
+                        role = MessageRole.ASSISTANT,
+                        content = "",
+                        thinking = "",
+                        providerName = primaryProvider.name,
+                        modelId = requestedModel,
+                        isStreaming = true,
+                    )
+
+                    val conversationHistory = currentSession.messages
+                    appendMessage(sessionId, placeholder)
+
+                    val contentBuf = StringBuilder()
+                    val thinkingBuf = StringBuilder()
+                    var receivedToolCalls: List<AgentToolCall> = emptyList()
+                    var usedProviderName = primaryProvider.name
+                    var usedModelId = requestedModel
+
+                    apiClient.streamChatWithFallback(
+                        primaryProvider = primaryProvider,
+                        requestedModelId = requestedModel,
+                        allProviders = snapshot.providers,
+                        autoFallbackEnabled = snapshot.settings.autoFallbackEnabled,
+                        localServerLive = localLlmState.value.status == LlmServerStatus.LIVE,
+                        projectName = currentSession.projectName,
+                        projectPath = currentSession.projectPath,
+                        messages = conversationHistory,
+                        activeSkills = snapshot.allActiveSkills,
+                        activeMcpServers = snapshot.mcpServers,
+                        reasoningEffort = currentSession.reasoningEffort,
+                    ).collect { event ->
+                        when (event) {
+                            is StreamEvent.ProviderSelected -> {
+                                usedProviderName = event.provider.name
+                                usedModelId = event.modelId
+                                if (!event.fallbackNotice.isNullOrBlank()) {
+                                    _uiState.update { it.copy(lastProviderNotice = event.fallbackNotice) }
+                                }
+                                updateMessage(sessionId, assistantId) { msg ->
+                                    msg.copy(providerName = usedProviderName, modelId = usedModelId)
+                                }
+                            }
+                            is StreamEvent.ThinkingDelta -> {
+                                thinkingBuf.append(event.text)
+                                val currentThinking = thinkingBuf.toString()
+                                updateMessage(sessionId, assistantId) { msg ->
+                                    msg.copy(thinking = currentThinking)
+                                }
+                            }
+                            is StreamEvent.ContentDelta -> {
+                                contentBuf.append(event.text)
+                                val currentContent = contentBuf.toString()
+                                updateMessage(sessionId, assistantId) { msg ->
+                                    msg.copy(content = currentContent)
+                                }
+                            }
+                            is StreamEvent.ToolCallsReady -> {
+                                receivedToolCalls = event.toolCalls
+                                updateMessage(sessionId, assistantId) { msg ->
+                                    msg.copy(toolCalls = receivedToolCalls)
+                                }
+                            }
+                            StreamEvent.Completed -> {
+                                updateMessage(sessionId, assistantId) { msg ->
+                                    msg.copy(
+                                        content = contentBuf.toString(),
+                                        thinking = thinkingBuf.toString(),
+                                        toolCalls = receivedToolCalls,
+                                        providerName = usedProviderName,
+                                        modelId = usedModelId,
+                                        isStreaming = false,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // If the model did not invoke any workspace tools, conversation turn is complete.
+                    if (receivedToolCalls.isEmpty()) break
+
+                    // Execute requested workspace tools (asking user approval where required)
+                    val processedCalls = mutableListOf<AgentToolCall>()
+                    for (toolCall in receivedToolCalls) {
+                        val latestState = _uiState.value
+                        val latestSession = latestState.sessions.firstOrNull { it.id == sessionId } ?: break
+                        val permission = AgentFileTools.evaluatePermission(
+                            toolName = toolCall.name,
+                            targetPath = toolCall.targetPath,
+                            autoApproveAll = latestState.settings.autoApproveAllPermissions,
+                            rules = latestState.permissionRules,
+                        )
+
+                        val approved = when (permission) {
+                            PermissionAction.ALLOW -> true
+                            PermissionAction.DENY -> false
+                            PermissionAction.ASK -> awaitUserToolApproval(
+                                sessionId = sessionId,
+                                messageId = assistantId,
+                                toolCall = toolCall,
+                            )
+                        }
+
+                        val finalCall = if (!approved) {
+                            toolCall.copy(
+                                status = ToolCallStatus.DENIED,
+                                resultOutput = if (permission == PermissionAction.DENY) {
+                                    "Blocked by permission rule."
+                                } else {
+                                    "Denied by user."
+                                },
+                            )
+                        } else {
+                            val execResult = withContext(Dispatchers.IO) {
+                                AgentFileTools.executeTool(
+                                    projectRoot = latestSession.projectPath,
+                                    toolName = toolCall.name,
+                                    argumentsJson = toolCall.argumentsJson,
+                                )
+                            }
+                            if (execResult.isSuccess) {
+                                toolCall.copy(
+                                    status = ToolCallStatus.EXECUTED,
+                                    resultOutput = execResult.getOrDefault("Done."),
+                                )
+                            } else {
+                                toolCall.copy(
+                                    status = ToolCallStatus.FAILED,
+                                    resultOutput = "Tool error: ${execResult.exceptionOrNull()?.message}",
+                                )
+                            }
+                        }
+
+                        processedCalls.add(finalCall)
+
+                        // Update tool badge status on the assistant message
+                        updateMessage(sessionId, assistantId) { msg ->
+                            val updatedList = msg.toolCalls.map { existing ->
+                                if (existing.id == finalCall.id) finalCall else existing
+                            }
+                            msg.copy(toolCalls = updatedList)
+                        }
+
+                        // Append tool output message so the LLM receives the tool result on the next turn
+                        appendMessage(
+                            sessionId,
+                            ChatMessage(
+                                role = MessageRole.TOOL,
+                                content = finalCall.resultOutput,
+                                toolCallId = finalCall.id,
+                                toolName = finalCall.name,
+                                timestamp = System.currentTimeMillis(),
+                            ),
+                        )
+                    }
+                }
+            } catch (_: CancellationException) {
+                finalizeAnyStreamingMessages(sessionId)
+            } catch (e: Exception) {
+                finalizeAnyStreamingMessages(sessionId)
+                appendMessage(
+                    sessionId,
+                    ChatMessage(
+                        role = MessageRole.ASSISTANT,
+                        content = "Request failed: ${e.message ?: "Unknown error"}",
+                        isError = true,
+                        timestamp = System.currentTimeMillis(),
+                    ),
+                )
+            } finally {
+                approvalDeferred?.cancel()
+                approvalDeferred = null
+                _uiState.update {
+                    it.copy(
+                        isGenerating = false,
+                        pendingToolApproval = null,
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun awaitUserToolApproval(
+        sessionId: String,
+        messageId: String,
+        toolCall: AgentToolCall,
+    ): Boolean {
+        val deferred = CompletableDeferred<Boolean>()
+        approvalDeferred = deferred
+        _uiState.update {
+            it.copy(
+                pendingToolApproval = PendingToolApproval(
+                    sessionId = sessionId,
+                    messageId = messageId,
+                    toolCall = toolCall,
+                ),
+            )
+        }
+        return try {
+            deferred.await()
+        } finally {
+            _uiState.update { it.copy(pendingToolApproval = null) }
+            approvalDeferred = null
+        }
+    }
+
+    fun approvePendingTool(rememberAllowRule: Boolean = false) {
+        val pending = _uiState.value.pendingToolApproval
+        if (rememberAllowRule && pending != null) {
+            addOrUpdatePermissionRule(
+                PermissionRule(
+                    toolName = pending.toolCall.name,
+                    pathPattern = pending.toolCall.targetPath.ifBlank { "*" },
+                    action = PermissionAction.ALLOW,
+                    enabled = true,
+                ),
+            )
+        }
+        approvalDeferred?.complete(true)
+    }
+
+    fun denyPendingTool() {
+        approvalDeferred?.complete(false)
+    }
+
+    fun stopGeneration() {
+        approvalDeferred?.complete(false)
+        generationJob?.cancel()
+        generationJob = null
+        _uiState.value.activeSessionId?.let { finalizeAnyStreamingMessages(it) }
+        _uiState.update { it.copy(isGenerating = false, pendingToolApproval = null) }
+    }
+
+    // --- Providers & Model Fetching ---
+
+    fun addOrUpdateProvider(provider: ApiProvider) {
+        val current = _uiState.value.providers
+        val exists = current.any { it.id == provider.id }
+        val updated = if (exists) {
+            current.map { if (it.id == provider.id) provider else it }
+        } else {
+            val nextPriority = (current.filter { !it.isLocalOffline }.maxOfOrNull { it.priorityOrder } ?: -1) + 1
+            current + provider.copy(priorityOrder = nextPriority)
+        }.sortedBy { it.priorityOrder }
+
+        storage.saveProviders(updated)
+        _uiState.update { it.copy(providers = storage.loadProviders()) }
+        showMessage("Saved provider: ${provider.name}")
+    }
+
+    fun deleteProvider(providerId: String) {
+        if (providerId == DefaultData.OFFLINE_PROVIDER_ID) {
+            showMessage("Built-in Offline Local provider cannot be deleted.")
+            return
+        }
+        val updated = _uiState.value.providers.filterNot { it.id == providerId }
+        storage.saveProviders(updated)
+        _uiState.update { it.copy(providers = storage.loadProviders()) }
+    }
+
+    fun toggleProviderEnabled(providerId: String, enabled: Boolean) {
+        val updated = _uiState.value.providers.map {
+            if (it.id == providerId) it.copy(enabled = enabled) else it
+        }
+        storage.saveProviders(updated)
+        _uiState.update { it.copy(providers = storage.loadProviders()) }
+    }
+
+    fun moveProviderPriority(providerId: String, moveUp: Boolean) {
+        val sorted = _uiState.value.providers.sortedBy { it.priorityOrder }.toMutableList()
+        val index = sorted.indexOfFirst { it.id == providerId }
+        if (index < 0) return
+        val targetIndex = if (moveUp) index - 1 else index + 1
+        if (targetIndex !in sorted.indices) return
+
+        val item = sorted.removeAt(index)
+        sorted.add(targetIndex, item)
+        val reindexed = sorted.mapIndexed { idx, provider -> provider.copy(priorityOrder = idx) }
+        storage.saveProviders(reindexed)
+        _uiState.update { it.copy(providers = storage.loadProviders()) }
+    }
+
+    fun fetchModelsForProvider(providerId: String) {
+        val provider = _uiState.value.providers.firstOrNull { it.id == providerId } ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(fetchingModelsProviderId = providerId) }
+            val result = apiClient.fetchModels(provider)
+            result.onSuccess { fetchedModels ->
+                val updated = _uiState.value.providers.map { p ->
+                    if (p.id == providerId) {
+                        val keptModel = p.selectedModel.takeIf { it in fetchedModels }
+                            ?: fetchedModels.firstOrNull().orEmpty()
+                        p.copy(models = fetchedModels, selectedModel = keptModel, lastError = null)
+                    } else {
+                        p
+                    }
+                }
+                storage.saveProviders(updated)
+                _uiState.update {
+                    it.copy(
+                        providers = storage.loadProviders(),
+                        fetchingModelsProviderId = null,
+                    )
+                }
+                showMessage("Fetched ${fetchedModels.size} models from ${provider.name}")
+            }.onFailure { err ->
+                val updated = _uiState.value.providers.map { p ->
+                    if (p.id == providerId) p.copy(lastError = err.message) else p
+                }
+                storage.saveProviders(updated)
+                _uiState.update {
+                    it.copy(
+                        providers = storage.loadProviders(),
+                        fetchingModelsProviderId = null,
+                    )
+                }
+                showMessage(err.message ?: "Failed to fetch models.")
+            }
+        }
+    }
+
+    // --- Offline Local LLM Engine ---
+
+    fun isNativeLlamaBinaryInstalled(): Boolean = LocalLlmService.isBinaryInstalled(appContext)
+
+    fun selectLocalModelPath(path: String, displayName: String? = null) {
+        val cleanPath = path.trim()
+        val resolvedName = displayName?.takeIf { it.isNotBlank() }
+            ?: File(cleanPath).name.ifBlank { "local-model.gguf" }
+
+        updateSettings { current ->
+            current.copy(
+                localEngineConfig = current.localEngineConfig.copy(
+                    modelPath = cleanPath,
+                    modelDisplayName = resolvedName,
+                ),
+            )
+        }
+
+        // Sync model name on the built-in offline provider
+        val updatedProviders = _uiState.value.providers.map { p ->
+            if (p.isLocalOffline) {
+                p.copy(
+                    models = listOf(resolvedName),
+                    selectedModel = resolvedName,
+                )
+            } else {
+                p
+            }
+        }
+        storage.saveProviders(updatedProviders)
+        _uiState.update { it.copy(providers = storage.loadProviders()) }
+    }
+
+    fun selectLocalModelUri(uri: Uri) {
+        val (resolvedPath, displayName) = storage.resolveDocumentUriToPath(uri)
+        if (!resolvedPath.isNullOrBlank()) {
+            selectLocalModelPath(resolvedPath, displayName)
+            showMessage("Selected model: $displayName")
+        } else {
+            showMessage("Selected $displayName — if path couldn't be resolved automatically, paste the full /storage/emulated/0/... path.")
+        }
+    }
+
+    fun updateLocalEngineParams(port: Int, contextSize: Int, threads: Int) {
+        val safePort = port.coerceIn(1024, 65535)
+        val safeCtx = contextSize.coerceIn(512, 131072)
+        val safeThreads = threads.coerceIn(1, 32)
+        updateSettings { current ->
+            current.copy(
+                localEngineConfig = current.localEngineConfig.copy(
+                    port = safePort,
+                    contextSize = safeCtx,
+                    threads = safeThreads,
+                ),
+            )
+        }
+        // Keep built-in offline provider URL synchronized with selected port
+        storage.saveProviders(_uiState.value.providers)
+        _uiState.update { it.copy(providers = storage.loadProviders()) }
+    }
+
+    fun startLocalLlmServer() {
+        val cfg = _uiState.value.settings.localEngineConfig
+        if (cfg.modelPath.isBlank()) {
+            showMessage("Select a .gguf model file first.")
+            return
+        }
+        LocalLlmService.startServer(
+            context = appContext,
+            modelPath = cfg.modelPath,
+            port = cfg.port,
+            contextSize = cfg.contextSize,
+            threads = cfg.threads,
+        )
+    }
+
+    fun stopLocalLlmServer() {
+        LocalLlmService.stopServer(appContext)
+    }
+
+    // --- Skills, Custom Commands, MCP Servers, Permission Rules ---
+
+    fun refreshProjectSkills() {
+        val path = _uiState.value.activeSession?.projectPath.orEmpty()
+        refreshProjectSkillsForPath(path)
+    }
+
+    private fun refreshProjectSkillsForPath(projectPath: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val detected = storage.scanProjectSkills(projectPath)
+            _uiState.update { it.copy(projectSkills = detected) }
+        }
+    }
+
+    fun addOrUpdateSkill(skill: Skill) {
+        val current = _uiState.value.globalSkills
+        val updated = if (current.any { it.id == skill.id }) {
+            current.map { if (it.id == skill.id) skill.copy(isProjectDetected = false) else it }
+        } else {
+            current + skill.copy(isProjectDetected = false)
+        }
+        storage.saveSkills(updated)
+        _uiState.update { it.copy(globalSkills = updated) }
+    }
+
+    fun deleteSkill(skillId: String) {
+        val updated = _uiState.value.globalSkills.filterNot { it.id == skillId }
+        storage.saveSkills(updated)
+        _uiState.update { it.copy(globalSkills = updated) }
+    }
+
+    fun toggleSkill(skillId: String, enabled: Boolean) {
+        val inGlobal = _uiState.value.globalSkills.any { it.id == skillId }
+        if (inGlobal) {
+            val updated = _uiState.value.globalSkills.map {
+                if (it.id == skillId) it.copy(enabled = enabled) else it
+            }
+            storage.saveSkills(updated)
+            _uiState.update { it.copy(globalSkills = updated) }
+        } else {
+            val updatedProject = _uiState.value.projectSkills.map {
+                if (it.id == skillId) it.copy(enabled = enabled) else it
+            }
+            _uiState.update { it.copy(projectSkills = updatedProject) }
+        }
+    }
+
+    fun addOrUpdateCustomCommand(command: CustomCommand) {
+        val normalizedTrigger = command.trigger.trim().let {
+            if (it.startsWith("/")) it else "/$it"
+        }
+        val clean = command.copy(trigger = normalizedTrigger)
+        val current = _uiState.value.customCommands
+        val updated = if (current.any { it.id == clean.id }) {
+            current.map { if (it.id == clean.id) clean else it }
+        } else {
+            current + clean
+        }
+        storage.saveCustomCommands(updated)
+        _uiState.update { it.copy(customCommands = updated) }
+    }
+
+    fun deleteCustomCommand(commandId: String) {
+        val updated = _uiState.value.customCommands.filterNot { it.id == commandId }
+        storage.saveCustomCommands(updated)
+        _uiState.update { it.copy(customCommands = updated) }
+    }
+
+    fun addOrUpdateMcpServer(server: McpServerConfig) {
+        val current = _uiState.value.mcpServers
+        val updated = if (current.any { it.id == server.id }) {
+            current.map { if (it.id == server.id) server else it }
+        } else {
+            current + server
+        }
+        storage.saveMcpServers(updated)
+        _uiState.update { it.copy(mcpServers = updated) }
+    }
+
+    fun deleteMcpServer(serverId: String) {
+        val updated = _uiState.value.mcpServers.filterNot { it.id == serverId }
+        storage.saveMcpServers(updated)
+        _uiState.update { it.copy(mcpServers = updated) }
+    }
+
+    fun toggleMcpServer(serverId: String, enabled: Boolean) {
+        val updated = _uiState.value.mcpServers.map {
+            if (it.id == serverId) it.copy(enabled = enabled) else it
+        }
+        storage.saveMcpServers(updated)
+        _uiState.update { it.copy(mcpServers = updated) }
+    }
+
+    fun addOrUpdatePermissionRule(rule: PermissionRule) {
+        val current = _uiState.value.permissionRules
+        val updated = if (current.any { it.id == rule.id }) {
+            current.map { if (it.id == rule.id) rule else it }
+        } else {
+            current + rule
+        }
+        storage.savePermissionRules(updated)
+        _uiState.update { it.copy(permissionRules = updated) }
+    }
+
+    fun deletePermissionRule(ruleId: String) {
+        val updated = _uiState.value.permissionRules.filterNot { it.id == ruleId }
+        storage.savePermissionRules(updated)
+        _uiState.update { it.copy(permissionRules = updated) }
+    }
+
+    fun togglePermissionRule(ruleId: String, enabled: Boolean) {
+        val updated = _uiState.value.permissionRules.map {
+            if (it.id == ruleId) it.copy(enabled = enabled) else it
+        }
+        storage.savePermissionRules(updated)
+        _uiState.update { it.copy(permissionRules = updated) }
+    }
+
+    // --- Settings & JSON Backup ---
+
+    fun updateThemeMode(mode: ThemeMode) {
+        updateSettings { it.copy(themeMode = mode) }
+    }
+
+    fun updateDynamicColor(enabled: Boolean) {
+        updateSettings { it.copy(dynamicColor = enabled) }
+    }
+
+    fun updateAutoApproveAll(enabled: Boolean) {
+        updateSettings { it.copy(autoApproveAllPermissions = enabled) }
+    }
+
+    fun updateAutoFallback(enabled: Boolean) {
+        updateSettings { it.copy(autoFallbackEnabled = enabled) }
+    }
+
+    fun exportBackupToUri(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            storage.exportBackupToUri(uri)
+                .onSuccess { showMessage("Exported GG Code JSON backup.") }
+                .onFailure { showMessage("Export failed: ${it.message}") }
+        }
+    }
+
+    fun importBackupFromUri(uri: Uri, mergeExisting: Boolean = false) {
+        viewModelScope.launch(Dispatchers.IO) {
+            storage.importBackupFromUri(uri, mergeExisting)
+                .onSuccess {
+                    _uiState.update { state ->
+                        state.copy(
+                            settings = storage.loadSettings(),
+                            providers = storage.loadProviders(),
+                            globalSkills = storage.loadSkills(),
+                            customCommands = storage.loadCustomCommands(),
+                            mcpServers = storage.loadMcpServers(),
+                            permissionRules = storage.loadPermissionRules(),
+                        )
+                    }
+                    showMessage("Imported backup successfully.")
+                }
+                .onFailure { err ->
+                    showMessage("Import failed: ${err.message}")
+                }
+        }
+    }
+
+    fun createShareBackupIntent(): Intent? {
+        return storage.createShareBackupIntent()
+            .onFailure { showMessage("Unable to share backup: ${it.message}") }
+            .getOrNull()
+    }
+
+    fun resolveFolderTreeUri(treeUri: Uri): String? = storage.resolveTreeUriToPath(treeUri)
+
+    fun consumeSnackbar() {
+        _uiState.update { it.copy(snackbarMessage = null) }
+    }
+
+    // --- Internal Helpers ---
+
+    private fun showMessage(message: String) {
+        _uiState.update { it.copy(snackbarMessage = message) }
+    }
+
+    private fun updateSettings(transform: (AppSettings) -> AppSettings) {
+        val updated = transform(_uiState.value.settings)
+        storage.saveSettings(updated)
+        _uiState.update { it.copy(settings = updated) }
+    }
+
+    private fun updateSession(sessionId: String, transform: (Session) -> Session) {
+        val updated = _uiState.value.sessions
+            .map { if (it.id == sessionId) transform(it) else it }
+            .sortedByDescending { it.updatedAt }
+        storage.saveSessions(updated)
+        _uiState.update { it.copy(sessions = updated) }
+    }
+
+    private fun appendMessage(sessionId: String, message: ChatMessage) {
+        updateSession(sessionId) { session ->
+            session.copy(
+                messages = session.messages + message,
+                updatedAt = System.currentTimeMillis(),
+            )
+        }
+    }
+
+    private fun updateMessage(
+        sessionId: String,
+        messageId: String,
+        transform: (ChatMessage) -> ChatMessage,
+    ) {
+        val updatedSessions = _uiState.value.sessions.map { session ->
+            if (session.id != sessionId) {
+                session
+            } else {
+                val updatedMsgs = session.messages.map { msg ->
+                    if (msg.id == messageId) transform(msg) else msg
+                }
+                session.copy(messages = updatedMsgs, updatedAt = System.currentTimeMillis())
+            }
+        }
+        _uiState.update { it.copy(sessions = updatedSessions) }
+        if (updatedSessions.firstOrNull { it.id == sessionId }?.messages?.none { it.isStreaming } == true) {
+            storage.saveSessions(updatedSessions)
+        }
+    }
+
+    private fun finalizeAnyStreamingMessages(sessionId: String) {
+        updateSession(sessionId) { session ->
+            session.copy(
+                messages = session.messages.map { msg ->
+                    if (msg.isStreaming) msg.copy(isStreaming = false) else msg
+                },
+            )
+        }
+    }
+
+    private fun pickDefaultProvider(providers: List<ApiProvider>): ApiProvider? {
+        val enabled = providers.filter { it.enabled }.sortedBy { it.priorityOrder }
+        val onlineReady = enabled.firstOrNull { !it.isLocalOffline && it.apiKey.isNotBlank() }
+        if (onlineReady != null) return onlineReady
+        if (localLlmState.value.status == LlmServerStatus.LIVE) {
+            enabled.firstOrNull { it.isLocalOffline }?.let { return it }
+        }
+        return enabled.firstOrNull()
+    }
+
+    private fun resolveSessionProvider(
+        session: Session,
+        providers: List<ApiProvider>,
+    ): ApiProvider? {
+        val selected = session.activeProviderId?.let { id ->
+            providers.firstOrNull { it.id == id && it.enabled }
+        }
+        return selected ?: pickDefaultProvider(providers)
+    }
+
+    companion object {
+        private const val MAX_AGENT_TURNS = 8
+    }
+}
