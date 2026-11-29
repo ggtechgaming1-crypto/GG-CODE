@@ -21,7 +21,7 @@ jobs:
 
       - name: Install build tools and Android NDK r26d
         run: |
-          sudo apt-get update && sudo apt-get install -y cmake ninja-build unzip curl gradle
+          sudo apt-get update && sudo apt-get install -y cmake ninja-build unzip curl
           curl -sSL -o /tmp/ndk.zip https://dl.google.com/android/repository/android-ndk-r26d-linux.zip
           unzip -q /tmp/ndk.zip -d /tmp/android-ndk
           echo "ANDROID_NDK_HOME=/tmp/android-ndk/android-ndk-r26d" >> $GITHUB_ENV
@@ -41,12 +41,12 @@ jobs:
 
       - name: Build Debug APK
         run: |
-          if [ -f "./gradlew" ]; then
-            chmod +x gradlew
-            ./gradlew assembleDebug
-          else
-            gradle assembleDebug --no-daemon
-          fi
+          GRADLE_VER=$(grep -o 'gradle-[0-9.]*-' gradle/wrapper/gradle-wrapper.properties | sed 's/gradle-//;s/-//' || echo "9.3.1")
+          curl -sSL -o /tmp/gradle.zip "https://services.gradle.org/distributions/gradle-${GRADLE_VER}-bin.zip"
+          unzip -q /tmp/gradle.zip -d /tmp/gradle-dist
+          /tmp/gradle-dist/gradle-${GRADLE_VER}/bin/gradle wrapper --gradle-version "${GRADLE_VER}" --no-daemon
+          chmod +x gradlew
+          ./gradlew assembleDebug
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
