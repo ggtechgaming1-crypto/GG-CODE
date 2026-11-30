@@ -209,7 +209,50 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
         fun sendMessage(rawInput: String, attachments: List<ChatAttachment> = emptyList()) {
         val trimmed = rawInput.trim()
         if (trimmed.isEmpty() && attachments.isEmpty()) return
+    fun saveSingleFileToWorkspace(relativePath: String, content: String) {
+        val projectPath = _uiState.value.activeSession?.projectPath.orEmpty().trim()
+        if (projectPath.isBlank()) {
+            showMessage("No project folder selected.")
+            return
+        }
+        val cleanRel = relativePath.trim().trimStart('/')
+        if (cleanRel.isEmpty() || cleanRel.contains("..")) {
+            showMessage("Invalid file path: $relativePath")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val targetFile = File(projectPath, cleanRel)
+                targetFile.parentFile?.mkdirs()
+                targetFile.writeText(content, Charsets.UTF_8)
+            }.onSuccess {
+                showMessage("Saved $cleanRel")
+            }.onFailure { err ->
+                showMessage("Save failed: ${err.message}")
+            }
+        }
+    }
 
+    fun saveMultipleFilesToWorkspace(files: List<Pair<String, String>>) {
+        val projectPath = _uiState.value.activeSession?.projectPath.orEmpty().trim()
+        if (projectPath.isBlank() || files.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            var savedCount = 0
+            files.forEach { (relPath, content) ->
+                val cleanRel = relPath.trim().trimStart('/')
+                if (cleanRel.isNotEmpty() && !cleanRel.contains("..")) {
+                    runCatching {
+                        val targetFile = File(projectPath, cleanRel)
+                        targetFile.parentFile?.mkdirs()
+                        targetFile.writeText(content, Charsets.UTF_8)
+                        savedCount++
+                    }
+                }
+            }
+            showMessage("Saved $savedCount files to project folder!")
+        }
+    }
+    
         val state = _uiState.value
         val session = state.activeSession ?: return
         if (state.isGenerating) {
