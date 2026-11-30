@@ -178,7 +178,6 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
                 updatedAt = System.currentTimeMillis(),
             )
         }
-        // Also persist selected model on the provider for future sessions
         val updatedProviders = _uiState.value.providers.map { provider ->
             if (provider.id == providerId) {
                 val mergedModels = if (modelId.isNotBlank() && modelId !in provider.models) {
@@ -206,9 +205,33 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
 
     // --- Chat & Agentic Tool Execution Loop ---
 
-        fun sendMessage(rawInput: String, attachments: List<ChatAttachment> = emptyList()) {
+    fun sendMessage(rawInput: String, attachments: List<ChatAttachment> = emptyList()) {
         val trimmed = rawInput.trim()
         if (trimmed.isEmpty() && attachments.isEmpty()) return
+
+        val state = _uiState.value
+        val session = state.activeSession ?: return
+        if (state.isGenerating) {
+            showMessage("Wait for the current response or tap Stop first.")
+            return
+        }
+
+        val expandedPrompt = if (trimmed.isNotEmpty()) {
+            expandCustomCommand(trimmed, state.customCommands)
+        } else {
+            ""
+        }
+        val userMessage = ChatMessage(
+            role = MessageRole.USER,
+            content = expandedPrompt,
+            attachments = attachments,
+            timestamp = System.currentTimeMillis(),
+        )
+
+        appendMessage(session.id, userMessage)
+        runAgentLoop(session.id)
+    }
+
     fun saveSingleFileToWorkspace(relativePath: String, content: String) {
         val projectPath = _uiState.value.activeSession?.projectPath.orEmpty().trim()
         if (projectPath.isBlank()) {
@@ -251,29 +274,6 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
             }
             showMessage("Saved $savedCount files to project folder!")
         }
-    }
-    
-        val state = _uiState.value
-        val session = state.activeSession ?: return
-        if (state.isGenerating) {
-            showMessage("Wait for the current response or tap Stop first.")
-            return
-        }
-
-        val expandedPrompt = if (trimmed.isNotEmpty()) {
-            expandCustomCommand(trimmed, state.customCommands)
-        } else {
-            ""
-        }
-        val userMessage = ChatMessage(
-            role = MessageRole.USER,
-            content = expandedPrompt,
-            attachments = attachments,
-            timestamp = System.currentTimeMillis(),
-        )
-
-        appendMessage(session.id, userMessage)
-        runAgentLoop(session.id)
     }
 
     private fun expandCustomCommand(
@@ -401,10 +401,8 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
                         }
                     }
 
-                    // If the model did not invoke any workspace tools, conversation turn is complete.
                     if (receivedToolCalls.isEmpty()) break
 
-                    // Execute requested workspace tools (asking user approval where required)
                     val processedCalls = mutableListOf<AgentToolCall>()
                     for (toolCall in receivedToolCalls) {
                         val latestState = _uiState.value
@@ -458,7 +456,6 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
 
                         processedCalls.add(finalCall)
 
-                        // Update tool badge status on the assistant message
                         updateMessage(sessionId, assistantId) { msg ->
                             val updatedList = msg.toolCalls.map { existing ->
                                 if (existing.id == finalCall.id) finalCall else existing
@@ -466,7 +463,6 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
                             msg.copy(toolCalls = updatedList)
                         }
 
-                        // Append tool output message so the LLM receives the tool result on the next turn
                         appendMessage(
                             sessionId,
                             ChatMessage(
@@ -662,7 +658,6 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
 
-        // Sync model name on the built-in offline provider
         val updatedProviders = _uiState.value.providers.map { p ->
             if (p.isLocalOffline) {
                 p.copy(
@@ -700,7 +695,6 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
                 ),
             )
         }
-        // Keep built-in offline provider URL synchronized with selected port
         storage.saveProviders(_uiState.value.providers)
         _uiState.update { it.copy(providers = storage.loadProviders()) }
     }
