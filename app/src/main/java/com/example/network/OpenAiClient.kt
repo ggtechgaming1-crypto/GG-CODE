@@ -26,6 +26,7 @@ import java.io.BufferedReader
 import java.io.IOException
 import java.io.InputStreamReader
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 sealed interface StreamEvent {
@@ -44,6 +45,7 @@ sealed interface StreamEvent {
 class OpenAiClient {
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+    private val toolCallExtraContent = ConcurrentHashMap<String, JsonObject>()
 
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
@@ -351,6 +353,9 @@ class OpenAiClient {
                             tcObj.get("id")?.takeIf { !it.isJsonNull }?.asString?.takeIf { it.isNotBlank() }?.let {
                                 builder.id = it
                             }
+                            if (tcObj.has("extra_content") && tcObj.get("extra_content").isJsonObject) {
+                                builder.extraContent = tcObj.getAsJsonObject("extra_content").deepCopy()
+                            }
                             val fnObj = tcObj.getAsJsonObject("function")
                             if (fnObj != null) {
                                 fnObj.get("name")?.takeIf { !it.isJsonNull }?.asString?.let {
@@ -377,8 +382,12 @@ class OpenAiClient {
                         if (fnName.isEmpty()) return@mapNotNull null
                         val argsStr = partial.arguments.toString().ifBlank { "{}" }
                         val (targetPath, preview) = AgentFileTools.parseToolCallPreview(fnName, argsStr)
+                        val finalId = partial.id.ifBlank { "call_${UUID.randomUUID().toString().take(8)}" }
+                        partial.extraContent?.let { extra ->
+                            toolCallExtraContent[finalId] = extra.deepCopy()
+                        }
                         AgentToolCall(
-                            id = partial.id.ifBlank { "call_${UUID.randomUUID().toString().take(8)}" },
+                            id = finalId,
                             name = fnName,
                             argumentsJson = argsStr,
                             targetPath = targetPath,
@@ -562,6 +571,9 @@ class OpenAiClient {
                                                     addProperty("arguments", tc.argumentsJson)
                                                 },
                                             )
+                                            toolCallExtraContent[tc.id]?.let { extra ->
+                                                add("extra_content", extra.deepCopy())
+                                            }
                                         },
                                     )
                                 }
@@ -701,6 +713,7 @@ class OpenAiClient {
         var id: String = ""
         val name = StringBuilder()
         val arguments = StringBuilder()
+        var extraContent: JsonObject? = null
     }
 
     private class StreamingThinkTagSplitter {
