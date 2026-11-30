@@ -2,7 +2,6 @@ package com.example.network
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import okhttp3.Call
@@ -32,6 +31,12 @@ data class ModelDownloadState(
     val totalBytes: Long = 0L,
     val error: String? = null,
 )
+
+data class DownloadMap(
+    val items: Map<String, ModelDownloadState> = emptyMap(),
+) {
+    operator fun get(id: String): ModelDownloadState? = items[id]
+}
 
 object ModelDownloader {
 
@@ -85,20 +90,19 @@ object ModelDownloader {
 
     private val activeCalls = ConcurrentHashMap<String, Call>()
 
-    private val _downloads: MutableStateFlow> =
-        MutableStateFlow(emptyMap())
-    val downloads: StateFlow> = _downloads.asStateFlow()
+    private val _downloads = MutableStateFlow(DownloadMap())
+    val downloads = _downloads.asStateFlow()
 
     private fun setState(modelId: String, state: ModelDownloadState) {
-        val current = HashMap(_downloads.value)
+        val current = HashMap(_downloads.value.items)
         current[modelId] = state
-        _downloads.value = current
+        _downloads.value = DownloadMap(current)
     }
 
     private fun removeState(modelId: String) {
-        val current = HashMap(_downloads.value)
+        val current = HashMap(_downloads.value.items)
         current.remove(modelId)
-        _downloads.value = current
+        _downloads.value = DownloadMap(current)
     }
 
     fun getDownloadedFiles(): List<File> {
