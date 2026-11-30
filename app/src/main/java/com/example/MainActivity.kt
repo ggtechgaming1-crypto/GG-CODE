@@ -215,7 +215,7 @@ fun GGCodeApp(
                                     viewModel.updateSessionReasoningEffort(sessionId, effort)
                                 }
                             },
-                            onSendMessage = { viewModel.sendMessage(it) },
+                            onSendMessage = { text, attachments -> viewModel.sendMessage(text, attachments) },
                             onStopGeneration = { viewModel.stopGeneration() },
                             onClearMessages = {
                                 uiState.activeSessionId?.let { viewModel.clearSessionMessages(it) }
