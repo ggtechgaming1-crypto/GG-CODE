@@ -1,7 +1,12 @@
 package com.example.ui.screens
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.provider.OpenableColumns
+import android.util.Base64
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -30,7 +35,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.CheckCircle
@@ -81,6 +88,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.ApiProvider
+import com.example.data.ChatAttachment
 import com.example.data.ChatMessage
 import com.example.data.MessageRole
 import com.example.data.ReasoningEffort
@@ -95,7 +103,9 @@ import com.example.ui.components.ToolCallStatusCard
 import com.example.ui.theme.CodeLabelStyle
 import com.example.ui.theme.GGCodeTheme
 import com.example.viewmodel.GGCodeUiState
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -106,7 +116,7 @@ fun ChatScreen(
     onOpenSettings: () -> Unit,
     onSelectModel: (providerId: String, modelId: String) -> Unit,
     onSelectReasoningEffort: (ReasoningEffort) -> Unit,
-    onSendMessage: (String) -> Unit,
+    onSendMessage: (String, List<ChatAttachment>) -> Unit,
     onStopGeneration: () -> Unit,
     onClearMessages: () -> Unit,
     onApproveTool: (Boolean) -> Unit,
@@ -115,12 +125,33 @@ fun ChatScreen(
     val session = uiState.activeSession
     val scheme = MaterialTheme.colorScheme
     val extended = GGCodeTheme.extendedColors
+    val screenContext = LocalContext.current
+    val attachScope = rememberCoroutineScope()
 
     var inputText by rememberSaveable { mutableStateOf("") }
+    var pendingAttachments by remember { mutableStateOf<List<ChatAttachment>>(emptyList()) }
+    var isReadingAttachment by remember { mutableStateOf(false) }
     var modelMenuExpanded by remember { mutableStateOf(false) }
     var commandMenuExpanded by remember { mutableStateOf(false) }
     var showGitHubDialog by remember { mutableStateOf(false) }
     var showFileExplorer by remember { mutableStateOf(false) }
+
+    val filePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            attachScope.launch {
+                isReadingAttachment = true
+                val loaded = uris.mapNotNull { uri ->
+                    readAttachmentFromUri(screenContext, uri)
+                }
+                if (loaded.isNotEmpty()) {
+                    pendingAttachments = pendingAttachments + loaded
+                }
+                isReadingAttachment = false
+            }
+        }
+    }
 
     val listState = rememberLazyListState()
     val visibleMessages = remember(session?.messages) {
@@ -276,6 +307,55 @@ fun ChatScreen(
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    if (pendingAttachments.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            pendingAttachments.forEach { att ->
+                                Surface(
+                                    shape = MaterialTheme.shapes.small,
+                                    color = scheme.secondaryContainer,
+                                    border = BorderStroke(1.dp, scheme.outlineVariant),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(start = 8.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.AttachFile,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(14.dp),
+                                            tint = scheme.onSecondaryContainer,
+                                        )
+                                        Text(
+                                            text = att.fileName,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = scheme.onSecondaryContainer,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.widthIn(max = 140.dp),
+                                        )
+                                        Icon(
+                                            imageVector = Icons.Filled.Close,
+                                            contentDescription = "Remove attachment",
+                                            modifier = Modifier
+                                                .size(16.dp)
+                                                .clickable {
+                                                    pendingAttachments = pendingAttachments.filterNot { it.id == att.id }
+                                                },
+                                            tint = scheme.onSecondaryContainer,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -352,14 +432,35 @@ fun ChatScreen(
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.Bottom,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
+                        IconButton(
+                            onClick = { filePickerLauncher.launch(arrayOf("*/*")) },
+                            enabled = !isReadingAttachment && !uiState.isGenerating,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("attach_file_button"),
+                        ) {
+                            if (isReadingAttachment) {
+                                CircularProgressIndicator(
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Outlined.AttachFile,
+                                    contentDescription = "Attach photo, video, or file",
+                                    tint = scheme.primary,
+                                )
+                            }
+                        }
+
                         OutlinedTextField(
                             value = inputText,
                             onValueChange = { inputText = it },
                             placeholder = {
                                 Text(
-                                    text = "Ask GG Code or type /init…",
+                                    text = "Ask GG Code or attach files…",
                                     style = MaterialTheme.typography.bodyMedium,
                                 )
                             },
@@ -387,12 +488,14 @@ fun ChatScreen(
                             FilledIconButton(
                                 onClick = {
                                     val prompt = inputText.trim()
-                                    if (prompt.isNotEmpty()) {
+                                    val atts = pendingAttachments
+                                    if (prompt.isNotEmpty() || atts.isNotEmpty()) {
                                         inputText = ""
-                                        onSendMessage(prompt)
+                                        pendingAttachments = emptyList()
+                                        onSendMessage(prompt, atts)
                                     }
                                 },
-                                enabled = inputText.isNotBlank(),
+                                enabled = (inputText.isNotBlank() || pendingAttachments.isNotEmpty()) && !isReadingAttachment,
                                 colors = IconButtonDefaults.filledIconButtonColors(
                                     containerColor = scheme.primary,
                                     contentColor = scheme.onPrimary,
@@ -465,7 +568,7 @@ fun ChatScreen(
                 ChatEmptySuggestions(
                     projectName = session?.projectName ?: "Workspace",
                     onSelectSuggestion = { suggestion ->
-                        onSendMessage(suggestion)
+                        onSendMessage(suggestion, emptyList())
                     },
                     modifier = Modifier
                         .weight(1f)
@@ -707,6 +810,70 @@ fun ChatScreen(
     }
 }
 
+private suspend fun readAttachmentFromUri(
+    context: Context,
+    uri: Uri,
+): ChatAttachment? = withContext(Dispatchers.IO) {
+    runCatching {
+        val resolver = context.contentResolver
+        var fileName = "attached_file"
+        var sizeBytes = 0L
+
+        resolver.query(uri, null, null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                if (nameIdx >= 0) {
+                    fileName = cursor.getString(nameIdx)?.takeIf { it.isNotBlank() } ?: fileName
+                }
+                if (sizeIdx >= 0) {
+                    sizeBytes = cursor.getLong(sizeIdx)
+                }
+            }
+        }
+
+        val mimeType = resolver.getType(uri) ?: "application/octet-stream"
+        val lowerName = fileName.lowercase()
+        val textExtensions = setOf(
+            ".kt", ".java", ".py", ".js", ".ts", ".jsx", ".tsx",
+            ".html", ".css", ".xml", ".json", ".md", ".txt", ".log",
+            ".yml", ".yaml", ".gradle", ".kts", ".c", ".cpp", ".h",
+            ".sh", ".properties", ".csv", ".sql",
+        )
+        val isText = mimeType.startsWith("text/", ignoreCase = true) ||
+            mimeType.contains("json", ignoreCase = true) ||
+            mimeType.contains("xml", ignoreCase = true) ||
+            mimeType.contains("javascript", ignoreCase = true) ||
+            textExtensions.any { lowerName.endsWith(it) }
+
+        val bytes = resolver.openInputStream(uri)?.use { it.readBytes() } ?: return@runCatching null
+        val actualSize = bytes.size.toLong()
+        if (actualSize > 15L * 1024L * 1024L) {
+            return@runCatching null
+        }
+
+        if (isText) {
+            val text = bytes.toString(Charsets.UTF_8).take(200_000)
+            ChatAttachment(
+                fileName = fileName,
+                mimeType = mimeType,
+                sizeBytes = actualSize,
+                textContent = text,
+                base64Data = null,
+            )
+        } else {
+            val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+            ChatAttachment(
+                fileName = fileName,
+                mimeType = mimeType,
+                sizeBytes = actualSize,
+                textContent = null,
+                base64Data = b64,
+            )
+        }
+    }.getOrNull()
+}
+
 @Composable
 private fun ModelSwitcherDropdown(
     expanded: Boolean,
@@ -909,12 +1076,51 @@ private fun ChatMessageItem(
                 color = scheme.primaryContainer,
                 modifier = Modifier.widthIn(max = 520.dp),
             ) {
-                Text(
-                    text = message.content,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = scheme.onPrimaryContainer,
+                Column(
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                )
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (message.attachments.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            message.attachments.forEach { att ->
+                                Surface(
+                                    shape = MaterialTheme.shapes.small,
+                                    color = scheme.surface.copy(alpha = 0.35f),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.AttachFile,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(12.dp),
+                                            tint = scheme.onPrimaryContainer,
+                                        )
+                                        Text(
+                                            text = att.fileName,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = scheme.onPrimaryContainer,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (message.content.isNotBlank()) {
+                        Text(
+                            text = message.content,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = scheme.onPrimaryContainer,
+                        )
+                    }
+                }
             }
         }
         return
