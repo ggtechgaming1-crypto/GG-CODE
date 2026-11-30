@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.AgentToolCall
 import com.example.data.ApiProvider
 import com.example.data.AppSettings
+import com.example.data.ChatAttachment
 import com.example.data.ChatMessage
 import com.example.data.CustomCommand
 import com.example.data.DefaultData
