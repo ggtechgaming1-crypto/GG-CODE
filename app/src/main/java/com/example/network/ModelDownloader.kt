@@ -85,17 +85,18 @@ object ModelDownloader {
 
     private val activeCalls = ConcurrentHashMap<String, Call>()
 
-    private val _downloads = MutableStateFlow>(emptyMap())
+    private val _downloads: MutableStateFlow> =
+        MutableStateFlow(emptyMap())
     val downloads: StateFlow> = _downloads.asStateFlow()
 
     private fun setState(modelId: String, state: ModelDownloadState) {
-        val current = _downloads.value.toMutableMap()
+        val current = HashMap(_downloads.value)
         current[modelId] = state
         _downloads.value = current
     }
 
     private fun removeState(modelId: String) {
-        val current = _downloads.value.toMutableMap()
+        val current = HashMap(_downloads.value)
         current.remove(modelId)
         _downloads.value = current
     }
