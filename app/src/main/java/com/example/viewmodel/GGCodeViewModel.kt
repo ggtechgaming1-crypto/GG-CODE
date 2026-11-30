@@ -206,9 +206,9 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
 
     // --- Chat & Agentic Tool Execution Loop ---
 
-    fun sendMessage(rawInput: String) {
+        fun sendMessage(rawInput: String, attachments: List<ChatAttachment> = emptyList()) {
         val trimmed = rawInput.trim()
-        if (trimmed.isEmpty()) return
+        if (trimmed.isEmpty() && attachments.isEmpty()) return
 
         val state = _uiState.value
         val session = state.activeSession ?: return
@@ -217,10 +217,15 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
 
-        val expandedPrompt = expandCustomCommand(trimmed, state.customCommands)
+        val expandedPrompt = if (trimmed.isNotEmpty()) {
+            expandCustomCommand(trimmed, state.customCommands)
+        } else {
+            ""
+        }
         val userMessage = ChatMessage(
             role = MessageRole.USER,
             content = expandedPrompt,
+            attachments = attachments,
             timestamp = System.currentTimeMillis(),
         )
 
