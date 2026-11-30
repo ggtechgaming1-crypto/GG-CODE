@@ -1,531 +1,610 @@
-package com.example.service
+package com.example.ui.components
 
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
-import android.app.Service
-import android.content.Context
-import android.content.Intent
-import android.content.pm.ServiceInfo
-import android.os.Build
-import android.os.IBinder
-import androidx.core.app.NotificationCompat
-import androidx.core.app.ServiceCompat
-import androidx.core.content.ContextCompat
-import com.example.MainActivity
-import com.example.R
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Build
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.FolderCopy
+import androidx.compose.material.icons.outlined.Psychology
+import androidx.compose.material.icons.outlined.Save
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import com.example.data.AgentToolCall
+import com.example.data.ToolCallStatus
+import com.example.ui.theme.CodeLabelStyle
+import com.example.ui.theme.CodeTextStyle
+import com.example.ui.theme.GGCodeTheme
+import com.example.ui.theme.JetBrainsMonoFontFamily
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
-import java.io.BufferedReader
-import java.io.File
-import java.io.InputStreamReader
-import java.net.HttpURLConnection
-import java.net.URL
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 
-enum class LlmServerStatus(val displayLabel: String) {
-    STANDBY("Standby"),
-    STARTING("Starting…"),
-    LIVE("live · on-device"),
-    ERROR("Error"),
+private sealed interface MarkdownBlock {
+    data class Prose(val text: String) : MarkdownBlock
+    data class Code(
+        val language: String,
+        val code: String,
+        val detectedPath: String? = null,
+    ) : MarkdownBlock
 }
 
-data class LocalLlmState(
-    val status: LlmServerStatus = LlmServerStatus.STANDBY,
-    val modelPath: String = "",
-    val modelName: String = "",
-    val port: Int = DEFAULT_PORT,
-    val contextSize: Int = DEFAULT_CONTEXT_SIZE,
-    val threads: Int = DEFAULT_THREADS,
-    val statusDetail: String = "Offline engine stopped",
-    val errorMessage: String? = null,
-    val recentLogs: List<String> = emptyList(),
-    val startedAt: Long? = null,
-) {
-    val baseUrl: String
-        get() = "http://127.0.0.1:$port/v1"
+private val KNOWN_EXTENSIONS = setOf(
+    "kt", "kts", "java", "xml", "yml", "yaml", "properties", "gradle",
+    "json", "md", "txt", "html", "css", "js", "ts", "jsx", "tsx",
+    "py", "sh", "sql", "csv", "toml", "c", "cpp", "h", "hpp",
+)
 
-    val isRunningOrStarting: Boolean
-        get() = status == LlmServerStatus.LIVE || status == LlmServerStatus.STARTING
+private fun extractFilePathFromHint(rawHint: String): String? {
+    val cleaned = rawHint
+        .trim()
+        .removePrefix("###")
+        .removePrefix("##")
+        .removePrefix("#")
+        .removePrefix("//")
+        .trim()
+        .replace(Regex("^\\d+[.)]\\s*"), "")
+        .removePrefix("-")
+        .removePrefix("*")
+        .trim()
+        .trim('`', '*', '"', '\'', ':', '(', ')')
+        .trim()
 
-    companion object {
-        const val DEFAULT_PORT = 8080
-        const val DEFAULT_CONTEXT_SIZE = 16384
-        const val DEFAULT_THREADS = 6
-    }
+    if (cleaned.isEmpty() || cleaned.contains(' ') || cleaned.startsWith("http")) return null
+    val fileName = cleaned.substringAfterLast('/')
+    val ext = fileName.substringAfterLast('.', "").lowercase()
+    if (ext !in KNOWN_EXTENSIONS) return null
+    return cleaned.trimStart('/')
 }
 
-class LocalLlmService : Service() {
+private fun parseMarkdownBlocks(rawText: String): List<MarkdownBlock> {
+    if (rawText.isEmpty()) return emptyList()
+    val blocks = mutableListOf<MarkdownBlock>()
+    val lines = rawText.lines()
+    val proseBuffer = StringBuilder()
+    val codeBuffer = StringBuilder()
+    var inCodeBlock = false
+    var currentLang = ""
+    var pendingFilePath: String? = null
 
-    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var serverProcess: Process? = null
-    private var logReaderJob: Job? = null
-    private var healthMonitorJob: Job? = null
-    private var processWatcherJob: Job? = null
-    private val isStoppingIntentionally = AtomicBoolean(false)
-
-    override fun onCreate() {
-        super.onCreate()
-        ensureNotificationChannel()
+    fun flushProse() {
+        val text = proseBuffer.toString().trim('\n')
+        if (text.isNotEmpty()) blocks.add(MarkdownBlock.Prose(text))
+        proseBuffer.clear()
     }
 
-    override fun onBind(intent: Intent?): IBinder? = null
-
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
-            ACTION_STOP -> {
-                stopEngineAndSelf()
-                return START_NOT_STICKY
-            }
-            ACTION_START -> {
-                val modelPath = intent.getStringExtra(EXTRA_MODEL_PATH).orEmpty().trim()
-                val port = intent.getIntExtra(EXTRA_PORT, LocalLlmState.DEFAULT_PORT)
-                    .coerceIn(1024, 65535)
-                val contextSize = intent.getIntExtra(EXTRA_CONTEXT_SIZE, LocalLlmState.DEFAULT_CONTEXT_SIZE)
-                    .coerceIn(512, 131072)
-                val threads = intent.getIntExtra(EXTRA_THREADS, LocalLlmState.DEFAULT_THREADS)
-                    .coerceIn(1, 32)
-
-                promoteToForeground("Starting on-device server on 127.0.0.1:$port…")
-                launchLlamaServer(
-                    modelPath = modelPath,
-                    port = port,
-                    contextSize = contextSize,
-                    threads = threads,
-                )
-            }
-            else -> {
-                if (serverProcess == null || serverProcess?.isAlive != true) {
-                    stopSelf()
-                }
-            }
-        }
-        return START_NOT_STICKY
-    }
-
-    private fun launchLlamaServer(
-        modelPath: String,
-        port: Int,
-        contextSize: Int,
-        threads: Int,
-    ) {
-        terminateCurrentProcess(resetToStandby = false)
-        isStoppingIntentionally.set(false)
-
-        val binaryFile = getBinaryFile(this)
-        if (!binaryFile.exists()) {
-            failWithError(
-                modelPath = modelPath,
-                port = port,
-                contextSize = contextSize,
-                threads = threads,
-                message = "Missing binary: ${binaryFile.absolutePath}. Place your compiled libllama_server.so inside app/src/main/jniLibs/arm64-v8a/ and rebuild.",
-            )
-            return
-        }
-
-        if (!binaryFile.canExecute()) {
-            binaryFile.setExecutable(true, false)
-        }
-
-        if (modelPath.isBlank()) {
-            failWithError(
-                modelPath = modelPath,
-                port = port,
-                contextSize = contextSize,
-                threads = threads,
-                message = "No .gguf model selected. Pick a local .gguf file in Settings first.",
-            )
-            return
-        }
-
-        val modelFile = File(modelPath)
-        if (!modelFile.exists() || !modelFile.isFile) {
-            failWithError(
-                modelPath = modelPath,
-                port = port,
-                contextSize = contextSize,
-                threads = threads,
-                message = "Model file not found at: $modelPath",
-            )
-            return
-        }
-
-        if (!modelFile.canRead()) {
-            failWithError(
-                modelPath = modelPath,
-                port = port,
-                contextSize = contextSize,
-                threads = threads,
-                message = "Cannot read model file. Grant All Files Access in Settings.",
-            )
-            return
-        }
-
-        val modelName = modelFile.name
-        _serverState.value = LocalLlmState(
-            status = LlmServerStatus.STARTING,
-            modelPath = modelFile.absolutePath,
-            modelName = modelName,
-            port = port,
-            contextSize = contextSize,
-            threads = threads,
-            statusDetail = "Loading $modelName on 127.0.0.1:$port…",
-            errorMessage = null,
-            recentLogs = listOf(
-                "$ ${binaryFile.name} -m ${modelFile.absolutePath} --port $port -c $contextSize -t $threads --jinja",
+    fun flushCode() {
+        val code = codeBuffer.toString().trimEnd('\n')
+        val fallbackFirstLine = code.lineSequence().firstOrNull()?.let { extractFilePathFromHint(it) }
+        blocks.add(
+            MarkdownBlock.Code(
+                language = currentLang,
+                code = code,
+                detectedPath = pendingFilePath ?: fallbackFirstLine,
             ),
-            startedAt = System.currentTimeMillis(),
         )
-        updateNotification("Loading $modelName on port $port…")
+        codeBuffer.clear()
+        currentLang = ""
+        pendingFilePath = null
+    }
 
-        serviceScope.launch {
-            try {
-                val command = listOf(
-                    binaryFile.absolutePath,
-                    "-m", modelFile.absolutePath,
-                    "--port", port.toString(),
-                    "-c", contextSize.toString(),
-                    "-t", threads.toString(),
-                    "--jinja",
-                )
-
-                val processBuilder = ProcessBuilder(command).apply {
-                    directory(filesDir)
-                    redirectErrorStream(true)
-                    val nativeDir = applicationInfo.nativeLibraryDir
-                    val existingLdPath = environment()["LD_LIBRARY_PATH"].orEmpty()
-                    environment()["LD_LIBRARY_PATH"] = if (existingLdPath.isBlank()) {
-                        nativeDir
-                    } else {
-                        "$nativeDir:$existingLdPath"
-                    }
-                }
-
-                val process = processBuilder.start()
-                serverProcess = process
-
-                startLogReader(process, port, modelName)
-                startHealthPolling(process, port, modelName)
-                startProcessExitWatcher(process, modelFile.absolutePath, port, contextSize, threads)
-            } catch (e: Exception) {
-                failWithError(
-                    modelPath = modelFile.absolutePath,
-                    port = port,
-                    contextSize = contextSize,
-                    threads = threads,
-                    message = "Failed to launch libllama_server.so: ${e.message ?: e.javaClass.simpleName}",
-                )
+    for (line in lines) {
+        val trimmed = line.trimStart()
+        if (trimmed.startsWith("```")) {
+            if (!inCodeBlock) {
+                val lastProseLine = proseBuffer.toString()
+                    .lines()
+                    .lastOrNull { it.isNotBlank() }
+                    .orEmpty()
+                pendingFilePath = extractFilePathFromHint(lastProseLine)
+                flushProse()
+                inCodeBlock = true
+                currentLang = trimmed.removePrefix("```").trim()
+            } else {
+                flushCode()
+                inCodeBlock = false
             }
+        } else if (inCodeBlock) {
+            if (codeBuffer.isNotEmpty()) codeBuffer.append('\n')
+            codeBuffer.append(line)
+        } else {
+            if (proseBuffer.isNotEmpty()) proseBuffer.append('\n')
+            proseBuffer.append(line)
         }
     }
 
-    private fun startLogReader(
-        process: Process,
-        port: Int,
-        modelName: String,
+    if (inCodeBlock) {
+        flushCode()
+    } else {
+        flushProse()
+    }
+    return blocks
+}
+
+@Composable
+fun ThinkingCollapsibleBox(
+    thinkingText: String,
+    isStreaming: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    if (thinkingText.isBlank()) return
+    var expanded by remember { mutableStateOf(false) }
+    val extended = GGCodeTheme.extendedColors
+    val scheme = MaterialTheme.colorScheme
+
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = extended.thinkingBackground,
+        border = BorderStroke(1.dp, extended.thinkingBorder),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("thinking_box"),
     ) {
-        logReaderJob?.cancel()
-        logReaderJob = serviceScope.launch {
-            runCatching {
-                BufferedReader(InputStreamReader(process.inputStream)).use { reader ->
-                    while (isActive) {
-                        val line = reader.readLine() ?: break
-                        appendLog(line)
-                        val lower = line.lowercase()
-                        if (
-                            lower.contains("http server listening") ||
-                            lower.contains("server is listening on")
-                        ) {
-                            markLive(port, modelName)
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Psychology,
+                        contentDescription = "Reasoning",
+                        tint = scheme.tertiary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = if (isStreaming) "Thinking…" else "Reasoning (${thinkingText.length} chars)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = scheme.tertiary,
+                    )
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                    contentDescription = if (expanded) "Collapse reasoning" else "Expand reasoning",
+                    tint = scheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+
+            AnimatedVisibility(
+                visible = expanded,
+                enter = expandVertically(),
+                exit = shrinkVertically(),
+            ) {
+                SelectionContainer {
+                    Text(
+                        text = thinkingText.trim(),
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontFamily = JetBrainsMonoFontFamily,
+                        ),
+                        color = scheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun MarkdownMessageContent(
+    content: String,
+    modifier: Modifier = Modifier,
+    canSaveFiles: Boolean = false,
+    onSaveFile: ((filePath: String, code: String) -> Unit)? = null,
+    onSaveAllFiles: ((List<Pair<String, String>>) -> Unit)? = null,
+) {
+    val blocks = remember(content) { parseMarkdownBlocks(content) }
+    val savableFiles = remember(blocks) {
+        blocks.filterIsInstance<MarkdownBlock.Code>()
+            .mapNotNull { block ->
+                val path = block.detectedPath
+                if (!path.isNullOrBlank() && block.code.isNotBlank()) {
+                    path to block.code
+                } else {
+                    null
+                }
+            }
+    }
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        blocks.forEachIndexed { index, block ->
+            when (block) {
+                is MarkdownBlock.Prose -> {
+                    FormattedProseText(text = block.text)
+                }
+                is MarkdownBlock.Code -> {
+                    CodeBlockCard(
+                        language = block.language,
+                        code = block.code,
+                        detectedPath = block.detectedPath,
+                        canSave = canSaveFiles && onSaveFile != null,
+                        onSaveCode = { path, code -> onSaveFile?.invoke(path, code) },
+                        tagIndex = index,
+                    )
+                }
+            }
+        }
+
+        if (canSaveFiles && savableFiles.isNotEmpty() && onSaveAllFiles != null) {
+            Button(
+                onClick = { onSaveAllFiles(savableFiles) },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.FolderCopy,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Save All Files (${savableFiles.size}) to Project")
+            }
+        }
+    }
+}
+
+@Composable
+private fun FormattedProseText(text: String) {
+    val scheme = MaterialTheme.colorScheme
+    val codeBg = GGCodeTheme.extendedColors.codeBlockBackground
+    val annotated = remember(text, scheme.onSurface, scheme.secondary, codeBg) {
+        buildAnnotatedString {
+            var i = 0
+            while (i < text.length) {
+                when {
+                    text.startsWith("**", i) -> {
+                        val end = text.indexOf("**", i + 2)
+                        if (end > i + 2) {
+                            withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
+                                append(text.substring(i + 2, end))
+                            }
+                            i = end + 2
+                        } else {
+                            append(text[i])
+                            i++
                         }
                     }
-                }
-            }
-        }
-    }
-
-    private fun startHealthPolling(
-        process: Process,
-        port: Int,
-        modelName: String,
-    ) {
-        healthMonitorJob?.cancel()
-        healthMonitorJob = serviceScope.launch {
-            val healthUrl = "http://127.0.0.1:$port/health"
-            val modelsUrl = "http://127.0.0.1:$port/v1/models"
-
-            while (isActive && process.isAlive) {
-                val ready = probeEndpoint(healthUrl) || probeEndpoint(modelsUrl)
-                if (ready) {
-                    markLive(port, modelName)
-                    delay(4_000L)
-                } else {
-                    delay(600L)
-                }
-            }
-        }
-    }
-
-    private fun startProcessExitWatcher(
-        process: Process,
-        modelPath: String,
-        port: Int,
-        contextSize: Int,
-        threads: Int,
-    ) {
-        processWatcherJob?.cancel()
-        processWatcherJob = serviceScope.launch {
-            val exitCode = runCatching { process.waitFor() }.getOrDefault(-1)
-            if (isStoppingIntentionally.get()) return@launch
-
-            val lastLog = _serverState.value.recentLogs.lastOrNull().orEmpty()
-            val errorDetail = buildString {
-                append("Local LLM server exited (code $exitCode).")
-                if (lastLog.isNotBlank()) {
-                    append(" ")
-                    append(lastLog.take(180))
-                }
-            }
-            failWithError(
-                modelPath = modelPath,
-                port = port,
-                contextSize = contextSize,
-                threads = threads,
-                message = errorDetail,
-            )
-        }
-    }
-
-    private fun markLive(port: Int, modelName: String) {
-        val current = _serverState.value
-        if (current.status == LlmServerStatus.LIVE) return
-
-        _serverState.update { state ->
-            state.copy(
-                status = LlmServerStatus.LIVE,
-                statusDetail = "live · on-device · 127.0.0.1:$port",
-                errorMessage = null,
-            )
-        }
-        updateNotification("live · on-device ($modelName · :$port)")
-    }
-
-    private fun probeEndpoint(urlString: String): Boolean {
-        return runCatching {
-            val connection = (URL(urlString).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 1000
-                readTimeout = 1000
-            }
-            try {
-                connection.responseCode in 200..299
-            } finally {
-                connection.disconnect()
-            }
-        }.getOrDefault(false)
-    }
-
-    private fun appendLog(line: String) {
-        if (line.isBlank()) return
-        _serverState.update { state ->
-            val updated = (state.recentLogs + line).takeLast(MAX_LOG_LINES)
-            state.copy(recentLogs = updated)
-        }
-    }
-
-    private fun failWithError(
-        modelPath: String,
-        port: Int,
-        contextSize: Int,
-        threads: Int,
-        message: String,
-    ) {
-        val previousLogs = _serverState.value.recentLogs
-        _serverState.value = LocalLlmState(
-            status = LlmServerStatus.ERROR,
-            modelPath = modelPath,
-            modelName = File(modelPath).name.takeIf { modelPath.isNotBlank() }.orEmpty(),
-            port = port,
-            contextSize = contextSize,
-            threads = threads,
-            statusDetail = "Server error",
-            errorMessage = message,
-            recentLogs = (previousLogs + "ERROR: $message").takeLast(MAX_LOG_LINES),
-            startedAt = null,
-        )
-        terminateCurrentProcess(resetToStandby = false)
-        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-        stopSelf()
-    }
-
-    private fun stopEngineAndSelf() {
-        isStoppingIntentionally.set(true)
-        terminateCurrentProcess(resetToStandby = true)
-        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-        stopSelf()
-    }
-
-    private fun terminateCurrentProcess(resetToStandby: Boolean) {
-        healthMonitorJob?.cancel()
-        healthMonitorJob = null
-        logReaderJob?.cancel()
-        logReaderJob = null
-        processWatcherJob?.cancel()
-        processWatcherJob = null
-
-        val proc = serverProcess
-        serverProcess = null
-        if (proc != null) {
-            runCatching {
-                proc.destroy()
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    if (!proc.waitFor(1500, TimeUnit.MILLISECONDS)) {
-                        proc.destroyForcibly()
+                    text[i] == '`' -> {
+                        val end = text.indexOf('`', i + 1)
+                        if (end > i + 1) {
+                            withStyle(
+                                SpanStyle(
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    color = scheme.secondary,
+                                    background = codeBg,
+                                ),
+                            ) {
+                                append(" ${text.substring(i + 1, end)} ")
+                            }
+                            i = end + 1
+                        } else {
+                            append(text[i])
+                            i++
+                        }
                     }
-                } else {
-                    proc.destroy()
+                    else -> {
+                        append(text[i])
+                        i++
+                    }
                 }
             }
         }
+    }
 
-        if (resetToStandby) {
-            _serverState.update { state ->
-                state.copy(
-                    status = LlmServerStatus.STANDBY,
-                    statusDetail = "Offline engine stopped",
-                    errorMessage = null,
-                    startedAt = null,
+    SelectionContainer {
+        Text(
+            text = annotated,
+            style = MaterialTheme.typography.bodyLarge,
+            color = scheme.onSurface,
+        )
+    }
+}
+
+@Composable
+fun CodeBlockCard(
+    language: String,
+    code: String,
+    detectedPath: String? = null,
+    canSave: Boolean = false,
+    onSaveCode: ((filePath: String, code: String) -> Unit)? = null,
+    tagIndex: Int = 0,
+) {
+    val clipboard = LocalClipboardManager.current
+    var copied by remember { mutableStateOf(false) }
+    var saved by remember { mutableStateOf(false) }
+    var showPathDialog by remember { mutableStateOf(false) }
+    var customPathInput by remember(detectedPath, language) {
+        mutableStateOf(
+            detectedPath ?: when (language.lowercase()) {
+                "kotlin", "kt" -> "app/src/main/java/com/example/MainActivity.kt"
+                "xml" -> "app/src/main/AndroidManifest.xml"
+                "yaml", "yml" -> ".github/workflows/build.yml"
+                else -> "file.txt"
+            },
+        )
+    }
+    val extended = GGCodeTheme.extendedColors
+    val scheme = MaterialTheme.colorScheme
+
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1800)
+            copied = false
+        }
+    }
+
+    LaunchedEffect(saved) {
+        if (saved) {
+            delay(2000)
+            saved = false
+        }
+    }
+
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = extended.codeBlockBackground,
+        border = BorderStroke(1.dp, extended.codeBlockBorder),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(scheme.surfaceContainerLow)
+                    .padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = detectedPath ?: language.ifBlank { "code" }.lowercase(),
+                    style = CodeLabelStyle,
+                    color = scheme.secondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (canSave && onSaveCode != null) {
+                        TextButton(
+                            onClick = {
+                                if (!detectedPath.isNullOrBlank()) {
+                                    onSaveCode(detectedPath, code)
+                                    saved = true
+                                } else {
+                                    showPathDialog = true
+                                }
+                            },
+                        ) {
+                            Icon(
+                                imageVector = if (saved) Icons.Outlined.Check else Icons.Outlined.Save,
+                                contentDescription = "Save to file",
+                                tint = if (saved) extended.liveStatus else scheme.primary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = if (saved) "Saved" else "Save",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (saved) extended.liveStatus else scheme.primary,
+                            )
+                        }
+                    }
+
+                    TextButton(
+                        onClick = {
+                            clipboard.setText(AnnotatedString(code))
+                            copied = true
+                        },
+                        modifier = Modifier.testTag("copy_code_button_$tagIndex"),
+                    ) {
+                        Icon(
+                            imageVector = if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                            contentDescription = "Copy code",
+                            tint = if (copied) extended.liveStatus else scheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = if (copied) "Copied" else "Copy",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (copied) extended.liveStatus else scheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+
+            SelectionContainer {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(12.dp),
+                ) {
+                    Text(
+                        text = code,
+                        style = CodeTextStyle,
+                        color = scheme.onSurface,
+                    )
+                }
             }
         }
     }
 
-    private fun promoteToForeground(contentText: String) {
-        val notification = buildNotification(contentText)
-        val serviceType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-        } else {
-            0
-        }
-        ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, serviceType)
-    }
-
-    private fun updateNotification(contentText: String) {
-        val manager = getSystemService(NotificationManager::class.java) ?: return
-        manager.notify(NOTIFICATION_ID, buildNotification(contentText))
-    }
-
-    private fun buildNotification(contentText: String): Notification {
-        val openAppIntent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        val openPendingIntent = PendingIntent.getActivity(
-            this,
-            0,
-            openAppIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    if (showPathDialog) {
+        AlertDialog(
+            onDismissRequest = { showPathDialog = false },
+            title = { Text("Save Code to File") },
+            text = {
+                OutlinedTextField(
+                    value = customPathInput,
+                    onValueChange = { customPathInput = it },
+                    label = { Text("Relative File Path") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = customPathInput.isNotBlank(),
+                    onClick = {
+                        onSaveCode?.invoke(customPathInput.trim(), code)
+                        saved = true
+                        showPathDialog = false
+                    },
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = { showPathDialog = false }) { Text("Cancel") }
+            },
         )
+    }
+}
 
-        val stopIntent = Intent(this, LocalLlmService::class.java).apply {
-            action = ACTION_STOP
-        }
-        val stopPendingIntent = PendingIntent.getService(
-            this,
-            1,
-            stopIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
+@Composable
+fun ToolCallStatusCard(
+    toolCall: AgentToolCall,
+    modifier: Modifier = Modifier,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val scheme = MaterialTheme.colorScheme
+    val extended = GGCodeTheme.extendedColors
 
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("GG Code Local AI Engine")
-            .setContentText(contentText)
-            .setOngoing(true)
-            .setOnlyAlertOnce(true)
-            .setContentIntent(openPendingIntent)
-            .addAction(0, "Stop Server", stopPendingIntent)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .build()
+    val (statusLabel, statusColor) = when (toolCall.status) {
+        ToolCallStatus.EXECUTED -> "Executed" to extended.liveStatus
+        ToolCallStatus.APPROVED -> "Running…" to scheme.secondary
+        ToolCallStatus.PENDING_APPROVAL -> "Awaiting approval" to scheme.tertiary
+        ToolCallStatus.DENIED -> "Denied" to scheme.error
+        ToolCallStatus.FAILED -> "Failed" to scheme.error
     }
 
-    private fun ensureNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "GG Code Offline AI Engine",
-                NotificationManager.IMPORTANCE_LOW,
-            ).apply {
-                description = "Shows live status for the on-device llama.cpp server."
-                setShowBadge(false)
+    Surface(
+        shape = MaterialTheme.shapes.small,
+        color = scheme.surfaceContainer,
+        border = BorderStroke(1.dp, scheme.outlineVariant),
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = toolCall.resultOutput.isNotBlank()) {
+                        expanded = !expanded
+                    }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = when (toolCall.status) {
+                            ToolCallStatus.EXECUTED -> Icons.Outlined.Check
+                            ToolCallStatus.DENIED, ToolCallStatus.FAILED -> Icons.Outlined.Close
+                            else -> Icons.Outlined.Build
+                        },
+                        contentDescription = toolCall.name,
+                        tint = statusColor,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "${toolCall.name}(${toolCall.targetPath.ifBlank { "." }})",
+                            style = CodeLabelStyle,
+                            color = scheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = statusLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = statusColor,
+                        )
+                    }
+                }
+                if (toolCall.resultOutput.isNotBlank()) {
+                    Icon(
+                        imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                        contentDescription = "Toggle tool output",
+                        tint = scheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
-            val manager = getSystemService(NotificationManager::class.java)
-            manager?.createNotificationChannel(channel)
-        }
-    }
 
-    override fun onDestroy() {
-        isStoppingIntentionally.set(true)
-        terminateCurrentProcess(resetToStandby = true)
-        serviceScope.cancel()
-        super.onDestroy()
-    }
-
-    companion object {
-        private const val CHANNEL_ID = "ggcode_local_llm_channel"
-        private const val NOTIFICATION_ID = 4080
-        private const val MAX_LOG_LINES = 80
-
-        const val ACTION_START = "com.ggtech.ggcode.action.START_LOCAL_LLM"
-        const val ACTION_STOP = "com.ggtech.ggcode.action.STOP_LOCAL_LLM"
-
-        const val EXTRA_MODEL_PATH = "extra_model_path"
-        const val EXTRA_PORT = "extra_port"
-        const val EXTRA_CONTEXT_SIZE = "extra_context_size"
-        const val EXTRA_THREADS = "extra_threads"
-
-        private val _serverState = MutableStateFlow(LocalLlmState())
-        val serverState: StateFlow<LocalLlmState> = _serverState.asStateFlow()
-
-        fun getBinaryFile(context: Context): File =
-            File(context.applicationInfo.nativeLibraryDir, "libllama_server.so")
-
-        fun isBinaryInstalled(context: Context): Boolean = getBinaryFile(context).exists()
-
-        fun startServer(
-            context: Context,
-            modelPath: String,
-            port: Int = LocalLlmState.DEFAULT_PORT,
-            contextSize: Int = LocalLlmState.DEFAULT_CONTEXT_SIZE,
-            threads: Int = LocalLlmState.DEFAULT_THREADS,
-        ) {
-            val intent = Intent(context, LocalLlmService::class.java).apply {
-                action = ACTION_START
-                putExtra(EXTRA_MODEL_PATH, modelPath)
-                putExtra(EXTRA_PORT, port)
-                putExtra(EXTRA_CONTEXT_SIZE, contextSize)
-                putExtra(EXTRA_THREADS, threads)
+            AnimatedVisibility(visible = expanded && toolCall.resultOutput.isNotBlank()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(extended.codeBlockBackground)
+                        .padding(10.dp),
+                ) {
+                    Text(
+                        text = toolCall.resultOutput.take(1600),
+                        style = CodeTextStyle,
+                        color = scheme.onSurfaceVariant,
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                }
             }
-            ContextCompat.startForegroundService(context, intent)
-        }
-
-        fun stopServer(context: Context) {
-            val intent = Intent(context, LocalLlmService::class.java).apply {
-                action = ACTION_STOP
-            }
-            context.startService(intent)
         }
     }
 }
