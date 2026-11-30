@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -31,10 +33,12 @@ import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.BugReport
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.FolderCopy
+import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Science
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Terminal
@@ -70,6 +74,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -271,7 +276,6 @@ fun ChatScreen(
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    // Reasoning Effort selector & Slash command menu
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -345,7 +349,6 @@ fun ChatScreen(
                         }
                     }
 
-                    // Input field + Send/Stop button
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.Bottom,
@@ -412,7 +415,6 @@ fun ChatScreen(
                 .padding(innerPadding),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            // Workspace info bar & fallback notice
             if (!session?.projectPath.isNullOrBlank() || uiState.projectSkills.isNotEmpty()) {
                 Surface(
                     color = scheme.surfaceContainerLow,
@@ -510,69 +512,194 @@ fun ChatScreen(
     if (showGitHubDialog && session != null) {
         val context = LocalContext.current
         val scope = rememberCoroutineScope()
-        val (savedUser, savedToken) = remember { GitHubUploader.loadCredentials(context) }
-        var ghUser by remember { mutableStateOf(savedUser) }
+        val savedCreds = remember { GitHubUploader.loadCredentials(context) }
+        var ghUser by remember { mutableStateOf(savedCreds.first) }
+        var ghToken by remember { mutableStateOf(savedCreds.second) }
+        var tokenInput by remember { mutableStateOf("") }
         var ghRepo by remember { mutableStateOf(session.projectName.replace(" ", "-")) }
-        var ghToken by remember { mutableStateOf(savedToken) }
         var statusText by remember { mutableStateOf("") }
-        var isUploading by remember { mutableStateOf(false) }
+        var isBusy by remember { mutableStateOf(false) }
+        var pushedRepoUrl by remember { mutableStateOf<String?>(null) }
+
+        val isConnected = ghUser.isNotBlank() && ghToken.isNotBlank()
 
         AlertDialog(
-            onDismissRequest = { if (!isUploading) showGitHubDialog = false },
-            title = { Text("Push Project to GitHub") },
+            onDismissRequest = { if (!isBusy) showGitHubDialog = false },
+            title = {
+                Text(if (isConnected) "Push to GitHub" else "Connect GitHub (1-Tap)")
+            },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = ghUser,
-                        onValueChange = { ghUser = it },
-                        label = { Text("GitHub Username") },
-                        singleLine = true,
-                    )
-                    OutlinedTextField(
-                        value = ghRepo,
-                        onValueChange = { ghRepo = it },
-                        label = { Text("Repository Name") },
-                        singleLine = true,
-                    )
-                    OutlinedTextField(
-                        value = ghToken,
-                        onValueChange = { ghToken = it },
-                        label = { Text("GitHub Token (PAT)") },
-                        singleLine = true,
-                    )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (!isConnected) {
+                        Text(
+                            text = "Step 1: Neeche button dabakar GitHub par 'Generate token' karein aur copy karein.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.onSurfaceVariant,
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                val intent = Intent(
+                                    Intent.ACTION_VIEW,
+                                    Uri.parse(GitHubUploader.TOKEN_CREATE_URL),
+                                )
+                                context.startActivity(intent)
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.OpenInNew,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("1. Open GitHub & Get Token")
+                        }
+                        OutlinedTextField(
+                            value = tokenInput,
+                            onValueChange = { tokenInput = it },
+                            label = { Text("2. Paste Token here (ghp_...)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.CheckCircle,
+                                    contentDescription = null,
+                                    tint = Color(0xFF34D399),
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    text = "@$ghUser",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = Color(0xFF34D399),
+                                )
+                            }
+                            TextButton(
+                                enabled = !isBusy,
+                                onClick = {
+                                    GitHubUploader.clearCredentials(context)
+                                    ghUser = ""
+                                    ghToken = ""
+                                    pushedRepoUrl = null
+                                    statusText = ""
+                                },
+                            ) {
+                                Text("Disconnect", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = ghRepo,
+                            onValueChange = { ghRepo = it },
+                            label = { Text("Repository Name") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+
+                        if (pushedRepoUrl != null) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(pushedRepoUrl))
+                                        context.startActivity(intent)
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text("Open Repo")
+                                }
+                                Button(
+                                    onClick = {
+                                        val intent = Intent(
+                                            Intent.ACTION_VIEW,
+                                            Uri.parse("$pushedRepoUrl/actions"),
+                                        )
+                                        context.startActivity(intent)
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text("APK Build")
+                                }
+                            }
+                        }
+                    }
+
                     if (statusText.isNotBlank()) {
                         Text(
                             text = statusText,
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary,
+                            color = scheme.primary,
                         )
                     }
                 }
             },
             confirmButton = {
-                Button(
-                    enabled = !isUploading,
-                    onClick = {
-                        GitHubUploader.saveCredentials(context, ghUser, ghToken)
-                        isUploading = true
-                        statusText = "Starting upload..."
-                        scope.launch {
-                            val res = GitHubUploader.pushProject(
-                                projectPath = session.projectPath,
-                                username = ghUser,
-                                repoName = ghRepo,
-                                token = ghToken,
-                                onProgress = { msg -> statusText = msg },
-                            )
-                            isUploading = false
-                            statusText = res.getOrElse { "Error: ${it.message}" }
-                        }
-                    },
-                ) { Text(if (isUploading) "Pushing..." else "Push") }
+                if (!isConnected) {
+                    Button(
+                        enabled = !isBusy && tokenInput.isNotBlank(),
+                        onClick = {
+                            isBusy = true
+                            statusText = "GitHub account verify ho raha hai..."
+                            scope.launch {
+                                val res = GitHubUploader.fetchUsername(tokenInput)
+                                isBusy = false
+                                res.onSuccess { user ->
+                                    GitHubUploader.saveCredentials(context, user, tokenInput)
+                                    ghUser = user
+                                    ghToken = tokenInput.trim()
+                                    tokenInput = ""
+                                    statusText = "Connected as @$user!"
+                                }.onFailure { err ->
+                                    statusText = "Error: ${err.message}"
+                                }
+                            }
+                        },
+                    ) {
+                        Text(if (isBusy) "Connecting..." else "Connect")
+                    }
+                } else {
+                    Button(
+                        enabled = !isBusy && ghRepo.isNotBlank(),
+                        onClick = {
+                            isBusy = true
+                            pushedRepoUrl = null
+                            statusText = "Starting push..."
+                            scope.launch {
+                                val res = GitHubUploader.pushProject(
+                                    projectPath = session.projectPath,
+                                    username = ghUser,
+                                    repoName = ghRepo,
+                                    token = ghToken,
+                                    onProgress = { msg -> statusText = msg },
+                                )
+                                isBusy = false
+                                res.onSuccess { url ->
+                                    pushedRepoUrl = url
+                                    statusText = "Success! Project GitHub par push ho gaya."
+                                }.onFailure { err ->
+                                    statusText = "Error: ${err.message}"
+                                }
+                            }
+                        },
+                    ) {
+                        Text(if (isBusy) "Pushing..." else "Push")
+                    }
+                }
             },
             dismissButton = {
                 TextButton(
-                    enabled = !isUploading,
+                    enabled = !isBusy,
                     onClick = { showGitHubDialog = false },
                 ) { Text("Close") }
             },
@@ -793,7 +920,6 @@ private fun ChatMessageItem(
         return
     }
 
-    // Assistant bubble
     Surface(
         shape = MaterialTheme.shapes.large,
         color = if (message.isError) scheme.errorContainer.copy(alpha = 0.45f) else scheme.surfaceContainerLow,
