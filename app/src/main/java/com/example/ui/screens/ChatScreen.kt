@@ -31,12 +31,15 @@ import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.BugReport
+import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.FolderCopy
 import androidx.compose.material.icons.outlined.Science
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -48,10 +51,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -59,12 +64,14 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -72,6 +79,8 @@ import com.example.data.ApiProvider
 import com.example.data.ChatMessage
 import com.example.data.MessageRole
 import com.example.data.ReasoningEffort
+import com.example.data.ToolCallStatus
+import com.example.network.GitHubUploader
 import com.example.service.LlmServerStatus
 import com.example.service.LocalLlmState
 import com.example.ui.components.MarkdownMessageContent
@@ -81,6 +90,7 @@ import com.example.ui.components.ToolCallStatusCard
 import com.example.ui.theme.CodeLabelStyle
 import com.example.ui.theme.GGCodeTheme
 import com.example.viewmodel.GGCodeUiState
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -104,6 +114,7 @@ fun ChatScreen(
     var inputText by rememberSaveable { mutableStateOf("") }
     var modelMenuExpanded by remember { mutableStateOf(false) }
     var commandMenuExpanded by remember { mutableStateOf(false) }
+    var showGitHubDialog by remember { mutableStateOf(false) }
 
     val listState = rememberLazyListState()
     val visibleMessages = remember(session?.messages) {
@@ -200,6 +211,17 @@ fun ChatScreen(
                     }
                 },
                 actions = {
+                    if (!session?.projectPath.isNullOrBlank()) {
+                        IconButton(
+                            onClick = { showGitHubDialog = true },
+                            modifier = Modifier.testTag("github_upload_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.CloudUpload,
+                                contentDescription = "Push to GitHub",
+                            )
+                        }
+                    }
                     if (visibleMessages.isNotEmpty()) {
                         IconButton(
                             onClick = onClearMessages,
@@ -448,7 +470,12 @@ fun ChatScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     items(visibleMessages, key = { it.id }) { message ->
-                        ChatMessageItem(message = message)
+                        ChatMessageItem(
+                            message = message,
+                            pendingToolId = uiState.pendingToolApproval?.toolCall?.id,
+                            onApproveTool = onApproveTool,
+                            onDenyTool = onDenyTool,
+                        )
                     }
                 }
             }
@@ -460,6 +487,78 @@ fun ChatScreen(
             pending = pending,
             onApprove = onApproveTool,
             onDeny = onDenyTool,
+        )
+    }
+
+    if (showGitHubDialog && session != null) {
+        val context = LocalContext.current
+        val scope = rememberCoroutineScope()
+        val (savedUser, savedToken) = remember { GitHubUploader.loadCredentials(context) }
+        var ghUser by remember { mutableStateOf(savedUser) }
+        var ghRepo by remember { mutableStateOf(session.projectName.replace(" ", "-")) }
+        var ghToken by remember { mutableStateOf(savedToken) }
+        var statusText by remember { mutableStateOf("") }
+        var isUploading by remember { mutableStateOf(false) }
+
+        AlertDialog(
+            onDismissRequest = { if (!isUploading) showGitHubDialog = false },
+            title = { Text("Push Project to GitHub") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = ghUser,
+                        onValueChange = { ghUser = it },
+                        label = { Text("GitHub Username") },
+                        singleLine = true,
+                    )
+                    OutlinedTextField(
+                        value = ghRepo,
+                        onValueChange = { ghRepo = it },
+                        label = { Text("Repository Name") },
+                        singleLine = true,
+                    )
+                    OutlinedTextField(
+                        value = ghToken,
+                        onValueChange = { ghToken = it },
+                        label = { Text("GitHub Token (PAT)") },
+                        singleLine = true,
+                    )
+                    if (statusText.isNotBlank()) {
+                        Text(
+                            text = statusText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !isUploading,
+                    onClick = {
+                        GitHubUploader.saveCredentials(context, ghUser, ghToken)
+                        isUploading = true
+                        statusText = "Starting upload..."
+                        scope.launch {
+                            val res = GitHubUploader.pushProject(
+                                projectPath = session.projectPath,
+                                username = ghUser,
+                                repoName = ghRepo,
+                                token = ghToken,
+                                onProgress = { msg -> statusText = msg },
+                            )
+                            isUploading = false
+                            statusText = res.getOrElse { "Error: ${it.message}" }
+                        }
+                    },
+                ) { Text(if (isUploading) "Pushing..." else "Push") }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !isUploading,
+                    onClick = { showGitHubDialog = false },
+                ) { Text("Close") }
+            },
         )
     }
 }
@@ -648,7 +747,12 @@ private fun SuggestionActionCard(
 }
 
 @Composable
-private fun ChatMessageItem(message: ChatMessage) {
+private fun ChatMessageItem(
+    message: ChatMessage,
+    pendingToolId: String?,
+    onApproveTool: (Boolean) -> Unit,
+    onDenyTool: () -> Unit,
+) {
     val scheme = MaterialTheme.colorScheme
 
     if (message.role == MessageRole.USER) {
@@ -747,6 +851,27 @@ private fun ChatMessageItem(message: ChatMessage) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     message.toolCalls.forEach { tc ->
                         ToolCallStatusCard(toolCall = tc)
+                        if (tc.status == ToolCallStatus.PENDING_APPROVAL && tc.id == pendingToolId) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Button(
+                                    onClick = { onApproveTool(false) },
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text("Allow")
+                                }
+                                OutlinedButton(
+                                    onClick = onDenyTool,
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text("Deny")
+                                }
+                            }
+                        }
                     }
                 }
             }
