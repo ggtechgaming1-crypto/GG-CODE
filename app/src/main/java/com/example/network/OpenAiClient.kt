@@ -47,8 +47,8 @@ class OpenAiClient {
 
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(0, TimeUnit.SECONDS) // Required for long-running SSE streaming
+        .writeTimeout(60, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
 
@@ -78,7 +78,6 @@ class OpenAiClient {
                 val root = JsonParser.parseString(body).asJsonObject
                 val modelIds = LinkedHashSet<String>()
 
-                // Standard OpenAI format: { "data": [ { "id": "..." } ] }
                 if (root.has("data") && root.get("data").isJsonArray) {
                     for (element in root.getAsJsonArray("data")) {
                         val obj = element.takeIf { it.isJsonObject }?.asJsonObject ?: continue
@@ -87,7 +86,6 @@ class OpenAiClient {
                     }
                 }
 
-                // llama.cpp / Ollama compatible fallback: { "models": [ { "name": "..." } ] }
                 if (root.has("models") && root.get("models").isJsonArray) {
                     for (element in root.getAsJsonArray("models")) {
                         val obj = element.takeIf { it.isJsonObject }?.asJsonObject ?: continue
@@ -267,6 +265,7 @@ class OpenAiClient {
             includeTools = includeTools,
             includeReasoningField = includeReasoningField,
             reasoningEffort = reasoningEffort,
+            isLocalOffline = provider.isLocalOffline,
         )
 
         val requestBuilder = Request.Builder()
@@ -400,6 +399,7 @@ class OpenAiClient {
         includeTools: Boolean,
         includeReasoningField: Boolean,
         reasoningEffort: ReasoningEffort,
+        isLocalOffline: Boolean,
     ): JsonObject {
         val messagesArray = JsonArray().apply {
             add(
@@ -421,12 +421,91 @@ class OpenAiClient {
                         )
                     }
                     MessageRole.USER -> {
-                        add(
-                            JsonObject().apply {
-                                addProperty("role", "user")
-                                addProperty("content", msg.content)
-                            },
-                        )
+                        val atts = msg.attachments.orEmpty()
+                        if (atts.isEmpty()) {
+                            add(
+                                JsonObject().apply {
+                                    addProperty("role", "user")
+                                    addProperty("content", msg.content)
+                                },
+                            )
+                        } else {
+                            val combinedText = buildString {
+                                if (msg.content.isNotBlank()) {
+                                    append(msg.content)
+                                }
+                                atts.filter { it.textContent != null }.forEach { att ->
+                                    if (isNotEmpty()) append("\n\n")
+                                    append("--- Attached File: ${att.fileName} ---\n")
+                                    append(att.textContent)
+                                    append("\n--- End of ${att.fileName} ---")
+                                }
+                                if (isLocalOffline) {
+                                    atts.filter { it.textContent == null }.forEach { att ->
+                                        if (isNotEmpty()) append("\n\n")
+                                        append("[Attached media (${att.mimeType}): ${att.fileName}. Note: Offline local model cannot view raw binary media; switch to an Online Vision/Multimodal provider for images/videos/PDFs.]")
+                                    }
+                                }
+                            }.ifBlank { "Please analyze the attached file(s)." }
+
+                            val mediaAtts = if (!isLocalOffline) {
+                                atts.filter { !it.base64Data.isNullOrBlank() }
+                            } else {
+                                emptyList()
+                            }
+
+                            if (mediaAtts.isEmpty()) {
+                                add(
+                                    JsonObject().apply {
+                                        addProperty("role", "user")
+                                        addProperty("content", combinedText)
+                                    },
+                                )
+                            } else {
+                                val partsArray = JsonArray()
+                                partsArray.add(
+                                    JsonObject().apply {
+                                        addProperty("type", "text")
+                                        addProperty("text", combinedText)
+                                    },
+                                )
+                                mediaAtts.forEach { att ->
+                                    val dataUrl = "data:${att.mimeType};base64,${att.base64Data}"
+                                    if (att.isImage) {
+                                        partsArray.add(
+                                            JsonObject().apply {
+                                                addProperty("type", "image_url")
+                                                add(
+                                                    "image_url",
+                                                    JsonObject().apply {
+                                                        addProperty("url", dataUrl)
+                                                    },
+                                                )
+                                            },
+                                        )
+                                    } else {
+                                        partsArray.add(
+                                            JsonObject().apply {
+                                                addProperty("type", "file")
+                                                add(
+                                                    "file",
+                                                    JsonObject().apply {
+                                                        addProperty("filename", att.fileName)
+                                                        addProperty("file_data", dataUrl)
+                                                    },
+                                                )
+                                            },
+                                        )
+                                    }
+                                }
+                                add(
+                                    JsonObject().apply {
+                                        addProperty("role", "user")
+                                        add("content", partsArray)
+                                    },
+                                )
+                            }
+                        }
                     }
                     MessageRole.ASSISTANT -> {
                         val obj = JsonObject().apply {
