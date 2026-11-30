@@ -8,21 +8,36 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.Memory
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.ui.screens.ChatScreen
+import com.example.ui.screens.ModelsScreen
 import com.example.ui.screens.SessionsScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.GGCodeTheme
@@ -30,6 +45,7 @@ import com.example.viewmodel.GGCodeViewModel
 
 private const val ROUTE_SESSIONS = "sessions"
 private const val ROUTE_CHAT = "chat"
+private const val ROUTE_MODELS = "models"
 private const val ROUTE_SETTINGS = "settings"
 
 class MainActivity : ComponentActivity() {
@@ -51,6 +67,9 @@ fun GGCodeApp(
     val context = LocalContext.current
     val navController = rememberNavController()
     val snackbarHostState = remember { SnackbarHostState() }
+    val navBackStackEntry by navController.currentBackStackEntryAsState()
+    val currentRoute = navBackStackEntry?.destination?.route
+    var activeModelPath by remember { mutableStateOf("") }
 
     LaunchedEffect(uiState.snackbarMessage) {
         val message = uiState.snackbarMessage
@@ -68,8 +87,81 @@ fun GGCodeApp(
             modifier = Modifier.fillMaxSize(),
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-        ) { _ ->
-            Box(modifier = Modifier.fillMaxSize()) {
+            bottomBar = {
+                if (currentRoute != ROUTE_CHAT) {
+                    NavigationBar(
+                        containerColor = Color(0xFF0A0C10),
+                        contentColor = Color.White,
+                    ) {
+                        NavigationBarItem(
+                            selected = currentRoute == ROUTE_SESSIONS,
+                            onClick = {
+                                if (currentRoute != ROUTE_SESSIONS) {
+                                    navController.navigate(ROUTE_SESSIONS) {
+                                        popUpTo(ROUTE_SESSIONS) { inclusive = true }
+                                        launchSingleTop = true
+                                    }
+                                }
+                            },
+                            icon = { Icon(Icons.Outlined.Code, contentDescription = "Chats") },
+                            label = { Text("Chats") },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = Color(0xFF34D399),
+                                selectedTextColor = Color(0xFF34D399),
+                                indicatorColor = Color(0xFF0F2E22),
+                                unselectedIconColor = Color(0xFF9CA3AF),
+                                unselectedTextColor = Color(0xFF9CA3AF),
+                            ),
+                        )
+                        NavigationBarItem(
+                            selected = currentRoute == ROUTE_MODELS,
+                            onClick = {
+                                if (currentRoute != ROUTE_MODELS) {
+                                    navController.navigate(ROUTE_MODELS) {
+                                        popUpTo(ROUTE_SESSIONS)
+                                        launchSingleTop = true
+                                    }
+                                }
+                            },
+                            icon = { Icon(Icons.Outlined.Memory, contentDescription = "Models") },
+                            label = { Text("Models") },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = Color(0xFF34D399),
+                                selectedTextColor = Color(0xFF34D399),
+                                indicatorColor = Color(0xFF0F2E22),
+                                unselectedIconColor = Color(0xFF9CA3AF),
+                                unselectedTextColor = Color(0xFF9CA3AF),
+                            ),
+                        )
+                        NavigationBarItem(
+                            selected = currentRoute == ROUTE_SETTINGS,
+                            onClick = {
+                                if (currentRoute != ROUTE_SETTINGS) {
+                                    navController.navigate(ROUTE_SETTINGS) {
+                                        popUpTo(ROUTE_SESSIONS)
+                                        launchSingleTop = true
+                                    }
+                                }
+                            },
+                            icon = { Icon(Icons.Outlined.Settings, contentDescription = "Settings") },
+                            label = { Text("Settings") },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = Color(0xFF34D399),
+                                selectedTextColor = Color(0xFF34D399),
+                                indicatorColor = Color(0xFF0F2E22),
+                                unselectedIconColor = Color(0xFF9CA3AF),
+                                unselectedTextColor = Color(0xFF9CA3AF),
+                            ),
+                        )
+                    }
+                }
+            },
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(bottom = innerPadding.calculateBottomPadding()),
+            ) {
                 NavHost(
                     navController = navController,
                     startDestination = ROUTE_SESSIONS,
@@ -92,6 +184,18 @@ fun GGCodeApp(
                             onStartLocalServer = { viewModel.startLocalLlmServer() },
                             onStopLocalServer = { viewModel.stopLocalLlmServer() },
                             onResolveFolderUri = { viewModel.resolveFolderTreeUri(it) },
+                        )
+                    }
+
+                    composable(ROUTE_MODELS) {
+                        ModelsScreen(
+                            activeModelPath = activeModelPath,
+                            onNavigateBack = { navController.popBackStack() },
+                            onSelectAndStartModel = { path ->
+                                activeModelPath = path
+                                viewModel.selectLocalModelPath(path)
+                                viewModel.startLocalLlmServer()
+                            },
                         )
                     }
 
