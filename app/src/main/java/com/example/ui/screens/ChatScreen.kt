@@ -121,6 +121,8 @@ fun ChatScreen(
     onClearMessages: () -> Unit,
     onApproveTool: (Boolean) -> Unit,
     onDenyTool: () -> Unit,
+    onSaveCodeFile: (String, String) -> Unit = { _, _ -> },
+    onSaveAllCodeFiles: (List<Pair<String, String>>) -> Unit = {},
 ) {
     val session = uiState.activeSession
     val scheme = MaterialTheme.colorScheme
@@ -588,8 +590,11 @@ fun ChatScreen(
                         ChatMessageItem(
                             message = message,
                             pendingToolId = uiState.pendingToolApproval?.toolCall?.id,
+                            canSaveFiles = !session?.projectPath.isNullOrBlank(),
                             onApproveTool = onApproveTool,
                             onDenyTool = onDenyTool,
+                            onSaveCodeFile = onSaveCodeFile,
+                            onSaveAllCodeFiles = onSaveAllCodeFiles,
                         )
                     }
                 }
@@ -1061,8 +1066,11 @@ private fun SuggestionActionCard(
 private fun ChatMessageItem(
     message: ChatMessage,
     pendingToolId: String?,
+    canSaveFiles: Boolean = false,
     onApproveTool: (Boolean) -> Unit,
     onDenyTool: () -> Unit,
+    onSaveCodeFile: (String, String) -> Unit = { _, _ -> },
+    onSaveAllCodeFiles: (List<Pair<String, String>>) -> Unit = {},
 ) {
     val scheme = MaterialTheme.colorScheme
 
@@ -1187,7 +1195,12 @@ private fun ChatMessageItem(
             }
 
             if (message.content.isNotBlank()) {
-                MarkdownMessageContent(content = message.content)
+                MarkdownMessageContent(
+                    content = message.content,
+                    canSaveFiles = canSaveFiles,
+                    onSaveFile = onSaveCodeFile,
+                    onSaveAllFiles = onSaveAllCodeFiles,
+                )
             } else if (message.isStreaming && message.thinking.isBlank()) {
                 Text(
                     text = "Streaming response…",
