@@ -224,6 +224,8 @@ fun GGCodeApp(
                                 viewModel.approvePendingTool(rememberRule)
                             },
                             onDenyTool = { viewModel.denyPendingTool() },
+                            onSaveCodeFile = { path, code -> viewModel.saveSingleFileToWorkspace(path, code) },
+                            onSaveAllCodeFiles = { files -> viewModel.saveMultipleFilesToWorkspace(files) },
                         )
                     }
 
