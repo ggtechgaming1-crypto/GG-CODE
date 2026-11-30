@@ -258,10 +258,11 @@ class OpenAiClient {
         onToolCalls: suspend (List<AgentToolCall>) -> Unit,
     ): Result<Unit> = runCatching {
         val url = "${provider.normalizedBaseUrl()}/chat/completions"
+        val safeMessages = trimMessagesForContext(messages, provider.isLocalOffline)
         val payload = buildRequestBody(
             modelId = modelId,
             systemPrompt = systemPrompt,
-            messages = messages,
+            messages = safeMessages,
             includeTools = includeTools,
             includeReasoningField = includeReasoningField,
             reasoningEffort = reasoningEffort,
@@ -390,6 +391,38 @@ class OpenAiClient {
                 }
             }
         }
+    }
+
+    private fun trimMessagesForContext(
+        messages: List<ChatMessage>,
+        isLocalOffline: Boolean,
+    ): List<ChatMessage> {
+        val valid = messages.filterNot { it.isError }
+        if (valid.isEmpty()) return emptyList()
+
+        val maxCharBudget = if (isLocalOffline) 12_000 else 64_000
+        val kept = ArrayDeque<ChatMessage>()
+        var usedChars = 0
+
+        for (index in valid.indices.reversed()) {
+            val original = valid[index]
+            val isLatestTurn = index >= valid.lastIndex - 2
+            val cleaned = if (!isLatestTurn && original.role == MessageRole.TOOL && original.content.length > 600) {
+                original.copy(content = original.content.take(600) + "\n...[truncated]")
+            } else {
+                original
+            }
+
+            val msgChars = cleaned.content.length +
+                cleaned.attachments.sumOf { it.textContent?.length ?: 0 } + 120
+
+            if (kept.isNotEmpty() && usedChars + msgChars > maxCharBudget) {
+                break
+            }
+            kept.addFirst(cleaned)
+            usedChars += msgChars
+        }
+        return kept.toList()
     }
 
     private fun buildRequestBody(
