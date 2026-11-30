@@ -115,6 +115,7 @@ fun ChatScreen(
     var modelMenuExpanded by remember { mutableStateOf(false) }
     var commandMenuExpanded by remember { mutableStateOf(false) }
     var showGitHubDialog by remember { mutableStateOf(false) }
+    var showFileExplorer by remember { mutableStateOf(false) }
 
     val listState = rememberLazyListState()
     val visibleMessages = remember(session?.messages) {
@@ -212,6 +213,15 @@ fun ChatScreen(
                 },
                 actions = {
                     if (!session?.projectPath.isNullOrBlank()) {
+                        IconButton(
+                            onClick = { showFileExplorer = true },
+                            modifier = Modifier.testTag("file_explorer_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.FolderCopy,
+                                contentDescription = "Project files",
+                            )
+                        }
                         IconButton(
                             onClick = { showGitHubDialog = true },
                             modifier = Modifier.testTag("github_upload_button"),
@@ -487,6 +497,13 @@ fun ChatScreen(
             pending = pending,
             onApprove = onApproveTool,
             onDeny = onDenyTool,
+        )
+    }
+
+    if (showFileExplorer && !session?.projectPath.isNullOrBlank()) {
+        ProjectFileExplorerDialog(
+            projectPath = session.projectPath,
+            onDismiss = { showFileExplorer = false },
         )
     }
 
