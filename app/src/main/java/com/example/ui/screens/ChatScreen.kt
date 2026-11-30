@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -894,7 +895,9 @@ private fun ModelSwitcherDropdown(
     DropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismiss,
-        modifier = Modifier.widthIn(min = 240.dp, max = 320.dp),
+        modifier = Modifier
+            .widthIn(min = 250.dp, max = 330.dp)
+            .heightIn(max = 420.dp),
     ) {
         if (enabledProviders.isEmpty()) {
             DropdownMenuItem(
@@ -909,7 +912,7 @@ private fun ModelSwitcherDropdown(
             val headerSuffix = if (provider.isLocalOffline) {
                 " · ${localLlmState.status.displayLabel}"
             } else {
-                ""
+                " (${provider.models.size})"
             }
             Text(
                 text = "${provider.name}$headerSuffix",
@@ -922,22 +925,34 @@ private fun ModelSwitcherDropdown(
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
             )
 
-            val candidateModels = provider.models
-                .ifEmpty {
-                    listOf(
-                        provider.selectedModel.ifBlank {
-                            if (provider.isLocalOffline) "local-gguf-model" else "default-model"
-                        },
-                    )
-                }
-                .take(12)
+            val rawModels = provider.models.ifEmpty {
+                listOf(
+                    provider.selectedModel.ifBlank {
+                        if (provider.isLocalOffline) "local-gguf-model" else "default-model"
+                    },
+                )
+            }
 
-            candidateModels.forEach { modelId ->
+            val sortedModels = rawModels.sortedWith(
+                compareBy<String>(
+                    { !it.contains("gemini-", ignoreCase = true) },
+                    {
+                        it.contains("audio", ignoreCase = true) ||
+                            it.contains("image", ignoreCase = true) ||
+                            it.contains("embedding", ignoreCase = true)
+                    },
+                    { it },
+                ),
+            )
+
+            sortedModels.forEach { modelId ->
+                val isSelected = modelId == provider.selectedModel
                 DropdownMenuItem(
                     text = {
                         Text(
                             text = modelId,
                             style = CodeLabelStyle,
+                            color = if (isSelected) scheme.primary else scheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
