@@ -4,7 +4,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.OkHttpClient
@@ -89,10 +88,26 @@ object ModelDownloader {
     private val _downloads = MutableStateFlow>(emptyMap())
     val downloads: StateFlow> = _downloads.asStateFlow()
 
+    private fun setState(modelId: String, state: ModelDownloadState) {
+        val current = _downloads.value.toMutableMap()
+        current[modelId] = state
+        _downloads.value = current
+    }
+
+    private fun removeState(modelId: String) {
+        val current = _downloads.value.toMutableMap()
+        current.remove(modelId)
+        _downloads.value = current
+    }
+
     fun getDownloadedFiles(): List<File> {
         if (!modelsDir.exists()) return emptyList()
         return modelsDir.listFiles()
-            ?.filter { it.isFile && it.name.endsWith(".gguf", ignoreCase = true) && it.length() > 1024 * 1024 }
+            ?.filter { file ->
+                file.isFile &&
+                    file.name.endsWith(".gguf", ignoreCase = true) &&
+                    file.length() > 1048576L
+            }
             ?.sortedByDescending { it.lastModified() }
             ?: emptyList()
     }
@@ -101,7 +116,7 @@ object ModelDownloader {
 
     fun isDownloaded(fileName: String): Boolean {
         val file = getModelFile(fileName)
-        return file.exists() && file.length() > 1024 * 1024
+        return file.exists() && file.length() > 1048576L
     }
 
     fun deleteModel(fileName: String): Boolean {
@@ -113,7 +128,7 @@ object ModelDownloader {
 
     fun cancelDownload(modelId: String) {
         activeCalls.remove(modelId)?.cancel()
-        _downloads.update { it - modelId }
+        removeState(modelId)
     }
 
     suspend fun downloadModel(model: CatalogModel): Result<File> = withContext(Dispatchers.IO) {
@@ -126,9 +141,7 @@ object ModelDownloader {
             val partFile = File(modelsDir, "${model.fileName}.part")
             if (partFile.exists()) partFile.delete()
 
-            _downloads.update {
-                it + (model.id to ModelDownloadState(isDownloading = true, progress = 0f))
-            }
+            setState(model.id, ModelDownloadState(isDownloading = true, progress = 0f))
 
             val request = Request.Builder()
                 .url(model.downloadUrl.trim())
@@ -151,7 +164,7 @@ object ModelDownloader {
 
                     body.byteStream().use { input ->
                         FileOutputStream(partFile).use { output ->
-                            val buffer = ByteArray(64 * 1024)
+                            val buffer = ByteArray(65536)
                             while (true) {
                                 val read = input.read(buffer)
                                 if (read == -1) break
@@ -166,16 +179,15 @@ object ModelDownloader {
                                     } else {
                                         0f
                                     }
-                                    _downloads.update {
-                                        it + (
-                                            model.id to ModelDownloadState(
-                                                isDownloading = true,
-                                                progress = pct,
-                                                downloadedBytes = downloaded,
-                                                totalBytes = totalBytes,
-                                            )
-                                        )
-                                    }
+                                    setState(
+                                        model.id,
+                                        ModelDownloadState(
+                                            isDownloading = true,
+                                            progress = pct,
+                                            downloadedBytes = downloaded,
+                                            totalBytes = totalBytes,
+                                        ),
+                                    )
                                 }
                             }
                             output.flush()
@@ -188,16 +200,20 @@ object ModelDownloader {
                     throw IOException("File save karne mein dikkat aayi.")
                 }
 
-                _downloads.update { it - model.id }
+                removeState(model.id)
                 finalFile
             } catch (e: Exception) {
                 if (partFile.exists()) partFile.delete()
                 if (call.isCanceled()) {
-                    _downloads.update { it - model.id }
+                    removeState(model.id)
                 } else {
-                    _downloads.update {
-                        it + (model.id to ModelDownloadState(isDownloading = false, error = e.message ?: "Download failed"))
-                    }
+                    setState(
+                        model.id,
+                        ModelDownloadState(
+                            isDownloading = false,
+                            error = e.message ?: "Download failed",
+                        ),
+                    )
                 }
                 throw e
             } finally {
