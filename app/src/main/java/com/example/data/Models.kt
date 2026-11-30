@@ -35,11 +35,30 @@ data class AgentToolCall(
     val resultOutput: String = "",
 )
 
+data class ChatAttachment(
+    val id: String = UUID.randomUUID().toString(),
+    val fileName: String = "",
+    val mimeType: String = "application/octet-stream",
+    val sizeBytes: Long = 0L,
+    val textContent: String? = null,
+    val base64Data: String? = null,
+) {
+    val isImage: Boolean
+        get() = mimeType.startsWith("image/", ignoreCase = true)
+
+    val isVideo: Boolean
+        get() = mimeType.startsWith("video/", ignoreCase = true)
+
+    val isTextLike: Boolean
+        get() = textContent != null
+}
+
 data class ChatMessage(
     val id: String = UUID.randomUUID().toString(),
     val role: MessageRole = MessageRole.USER,
     val content: String = "",
     val thinking: String = "",
+    val attachments: List<ChatAttachment> = emptyList(),
     val toolCalls: List<AgentToolCall> = emptyList(),
     val toolCallId: String? = null,
     val toolName: String? = null,
