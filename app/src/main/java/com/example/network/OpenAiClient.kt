@@ -12,7 +12,6 @@ import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
@@ -193,8 +192,6 @@ class OpenAiClient {
         } finally {
             activeCall?.cancel()
         }
-
-        awaitClose { activeCall?.cancel() }
     }
 
     private suspend fun tryStreamSingleProvider(
@@ -210,8 +207,6 @@ class OpenAiClient {
         onContent: suspend (String) -> Unit,
         onToolCalls: suspend (List<AgentToolCall>) -> Unit,
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        // First try with full features; if HTTP 400 rejects optional fields (tools or reasoning_effort),
-        // retry once cleanly without optional fields so diverse OpenAI-compatible servers still work.
         val firstAttempt = executeSseCall(
             provider = provider,
             modelId = modelId,
@@ -333,14 +328,12 @@ class OpenAiClient {
                         ?: firstChoice.getAsJsonObject("message")
                         ?: continue
 
-                    // Dedicated reasoning field (DeepSeek / Qwen / OpenRouter)
                     val reasoningChunk = delta.get("reasoning_content")?.takeIf { !it.isJsonNull }?.asString
                         ?: delta.get("reasoning")?.takeIf { !it.isJsonNull }?.asString
                     if (!reasoningChunk.isNullOrEmpty()) {
                         onThinking(reasoningChunk)
                     }
 
-                    // Standard text content (also parses inline <think>...</think> tags live)
                     val contentChunk = delta.get("content")?.takeIf { !it.isJsonNull }?.asString
                     if (!contentChunk.isNullOrEmpty()) {
                         val (thoughtPart, visiblePart) = thinkSplitter.feed(contentChunk)
@@ -348,7 +341,6 @@ class OpenAiClient {
                         if (visiblePart.isNotEmpty()) onContent(visiblePart)
                     }
 
-                    // Streamed OpenAI tool calls
                     val tcArray = delta.getAsJsonArray("tool_calls")
                     if (tcArray != null) {
                         for (tcElement in tcArray) {
@@ -373,7 +365,6 @@ class OpenAiClient {
                 }
             }
 
-            // Flush any buffered partial tag text
             val (tailThought, tailVisible) = thinkSplitter.flush()
             if (tailThought.isNotEmpty()) onThinking(tailThought)
             if (tailVisible.isNotEmpty()) onContent(tailVisible)
@@ -600,10 +591,6 @@ class OpenAiClient {
         val arguments = StringBuilder()
     }
 
-    /**
-     * Incrementally splits inline `<think>...</think>` blocks from streamed tokens
-     * while safely handling tags broken across chunk boundaries.
-     */
     private class StreamingThinkTagSplitter {
         private var inThink = false
         private val pending = StringBuilder()
