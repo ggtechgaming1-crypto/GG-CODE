@@ -10,6 +10,7 @@ import okhttp3.Request
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 
 object AgentFileTools {
@@ -196,13 +197,13 @@ object AgentFileTools {
             add(
                 buildToolSchema(
                     name = TOOL_INSPECT_ARCHIVE,
-                    description = "Inspect an APK, ZIP, or JAR file: list entries, extract AndroidManifest metadata/strings, or read a specific internal text file.",
+                    description = "Inspect an APK, ZIP, or JAR file: list entries, extract AndroidManifest metadata, scan classes.dex for app screens/classes/API endpoints, or read a specific internal file.",
                     properties = JsonObject().apply {
                         add(
                             "path",
                             JsonObject().apply {
                                 addProperty("type", "string")
-                                addProperty("description", "Relative path in workspace or full /storage/emulated/0/... path to the .apk or .zip file.")
+                                addProperty("description", "Relative path in workspace or full path to the .apk or .zip file.")
                             },
                         )
                         add(
@@ -467,7 +468,7 @@ object AgentFileTools {
                     val strings = extractBinaryXmlStrings(bytes)
                     buildString {
                         appendLine("Decoded Binary XML Strings from ${targetEntry.name} (${strings.size} strings):")
-                        strings.take(250).forEach { appendLine("- $it") }
+                        strings.take(260).forEach { appendLine("- $it") }
                     }.trimEnd()
                 } else {
                     val text = bytes.toString(Charsets.UTF_8)
@@ -481,29 +482,138 @@ object AgentFileTools {
                 }
             }
 
+            val prioritizedEntries = entries.sortedWith(
+                compareBy<ZipEntry>(
+                    {
+                        when {
+                            it.name == "AndroidManifest.xml" -> 0
+                            it.name.startsWith("lib/") -> 1
+                            it.name.startsWith("assets/") -> 2
+                            it.name.endsWith(".dex") -> 3
+                            it.name.startsWith("res/layout") || it.name.startsWith("res/values") -> 4
+                            else -> 5
+                        }
+                    },
+                    { it.name },
+                ),
+            )
+
             buildString {
                 appendLine("Archive: ${file.name} (${entries.size} total entries)")
-                entries.take(160).forEach { e ->
+                prioritizedEntries.take(120).forEach { e ->
                     appendLine("- ${e.name} (${e.size} bytes)")
                 }
-                if (entries.size > 160) {
-                    appendLine("... (${entries.size - 160} more entries; pass entry_path to inspect a specific file)")
+                if (entries.size > 120) {
+                    appendLine("... (${entries.size - 120} more entries; pass entry_path to inspect a specific file)")
                 }
 
                 val manifestEntry = entries.firstOrNull { it.name == "AndroidManifest.xml" }
                 if (manifestEntry != null) {
                     val mBytes = zip.getInputStream(manifestEntry).use { it.readBytes() }
                     val strings = extractBinaryXmlStrings(mBytes)
-                    val interesting = strings.filter { s ->
-                        s.contains('.') || s.startsWith("http") || s.length in 3..60
-                    }.distinct().take(90)
-                    if (interesting.isNotEmpty()) {
-                        appendLine("\n--- AndroidManifest.xml Key Identifiers & Permissions ---")
-                        interesting.forEach { appendLine("* $it") }
+                    val permissions = strings.filter { it.contains(".permission.") }.distinct()
+                    val components = strings.filter { s ->
+                        s.contains('.') &&
+                            !s.startsWith("android.") &&
+                            !s.startsWith("androidx.") &&
+                            !s.startsWith("http") &&
+                            s.length in 5..90
+                    }.distinct().take(60)
+
+                    if (permissions.isNotEmpty()) {
+                        appendLine("\n--- AndroidManifest.xml Permissions ---")
+                        permissions.take(35).forEach { appendLine("* $it") }
                     }
+                    if (components.isNotEmpty()) {
+                        appendLine("\n--- AndroidManifest.xml Package & Components ---")
+                        components.forEach { appendLine("* $it") }
+                    }
+                }
+
+                val dexSummary = extractDexInsights(zip, entries)
+                if (dexSummary.isNotBlank()) {
+                    appendLine("\n$dexSummary")
                 }
             }.trimEnd()
         }
+    }
+
+    private fun extractDexInsights(zip: ZipFile, entries: List<ZipEntry>): String {
+        val dexEntries = entries
+            .filter { it.name.matches(Regex("classes\\d*\\.dex")) && it.size in 1L..(16L * 1024L * 1024L) }
+            .sortedBy { it.name }
+            .take(2)
+        if (dexEntries.isEmpty()) return ""
+
+        val appClasses = LinkedHashSet<String>()
+        val endpoints = LinkedHashSet<String>()
+
+        val ignoredPrefixes = listOf(
+            "Ljava/", "Ljavax/", "Landroid/", "Landroidx/", "Lkotlin/", "Lkotlinx/",
+            "Lcom/google/", "Lorg/jetbrains/", "Lorg/intellij/", "Ldalvik/", "Lsun/",
+            "Lokhttp3/", "Lretrofit2/", "Lokio/", "Lorg/json/", "Lorg/xml/",
+        )
+
+        for (dexEntry in dexEntries) {
+            runCatching {
+                val bytes = zip.getInputStream(dexEntry).use { it.readBytes() }
+                val buf = StringBuilder()
+                for (b in bytes) {
+                    val c = b.toInt() and 0xFF
+                    if (c in 32..126) {
+                        if (buf.length < 180) buf.append(c.toChar())
+                    } else {
+                        if (buf.length >= 6) {
+                            val str = buf.toString()
+                            if (str.startsWith("L") && str.endsWith(";") && str.contains('/')) {
+                                if (ignoredPrefixes.none { str.startsWith(it) } && !str.contains('$')) {
+                                    val cleanClass = str.removePrefix("L").removeSuffix(";").replace('/', '.')
+                                    if (appClasses.size < 110) {
+                                        appClasses.add(cleanClass)
+                                    }
+                                }
+                            } else if ((str.startsWith("http://") || str.startsWith("https://")) &&
+                                !str.contains("schemas.android.com") &&
+                                !str.contains("www.w3.org") &&
+                                !str.contains("ns.adobe.com")
+                            ) {
+                                if (endpoints.size < 40) {
+                                    endpoints.add(str)
+                                }
+                            }
+                        }
+                        buf.clear()
+                    }
+                }
+            }
+        }
+
+        if (appClasses.isEmpty() && endpoints.isEmpty()) return ""
+
+        val sortedClasses = appClasses.sortedWith(
+            compareBy<String>(
+                {
+                    !(it.endsWith("Activity") ||
+                        it.endsWith("Fragment") ||
+                        it.endsWith("Screen") ||
+                        it.endsWith("ViewModel") ||
+                        it.endsWith("Repository") ||
+                        it.endsWith("Service"))
+                },
+                { it },
+            ),
+        )
+
+        return buildString {
+            if (sortedClasses.isNotEmpty()) {
+                appendLine("--- classes.dex App Classes & Screens (${sortedClasses.size}) ---")
+                sortedClasses.take(80).forEach { appendLine("* $it") }
+            }
+            if (endpoints.isNotEmpty()) {
+                appendLine("\n--- classes.dex Hardcoded URLs / APIs (${endpoints.size}) ---")
+                endpoints.forEach { appendLine("* $it") }
+            }
+        }.trimEnd()
     }
 
     private fun extractBinaryXmlStrings(bytes: ByteArray): List<String> {
