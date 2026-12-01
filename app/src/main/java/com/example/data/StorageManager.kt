@@ -23,6 +23,65 @@ class StorageManager(private val context: Context) {
         .serializeNulls()
         .create()
 
+    init {
+        migrateBuiltInReaDefaults()
+    }
+
+    private fun migrateBuiltInReaDefaults() {
+        if (prefs.getBoolean(KEY_REA_MIGRATED_V1, false)) return
+
+        val currentSkills = runCatching {
+            val raw = prefs.getString(KEY_SKILLS, null)
+            if (raw.isNullOrBlank()) {
+                DefaultData.defaultSkills()
+            } else {
+                val type = object : TypeToken<List<Skill>>() {}.type
+                val list = gson.fromJson<List<Skill>>(raw, type).orEmpty().filterNotNull().toMutableList()
+                if (list.none { it.id == DefaultData.REA_SKILL_ID }) {
+                    list.add(0, DefaultData.reaSkill())
+                }
+                list
+            }
+        }.getOrElse { DefaultData.defaultSkills() }
+        saveSkills(currentSkills)
+
+        val currentCommands = runCatching {
+            val raw = prefs.getString(KEY_COMMANDS, null)
+            if (raw.isNullOrBlank()) {
+                DefaultData.defaultCustomCommands()
+            } else {
+                val type = object : TypeToken<List<CustomCommand>>() {}.type
+                val list = gson.fromJson<List<CustomCommand>>(raw, type).orEmpty().filterNotNull().toMutableList()
+                DefaultData.defaultCustomCommands().forEach { defCmd ->
+                    if (list.none { it.id == defCmd.id || it.trigger.equals(defCmd.trigger, ignoreCase = true) }) {
+                        list.add(defCmd)
+                    }
+                }
+                list
+            }
+        }.getOrElse { DefaultData.defaultCustomCommands() }
+        saveCustomCommands(currentCommands)
+
+        val currentRules = runCatching {
+            val raw = prefs.getString(KEY_PERMISSION_RULES, null)
+            if (raw.isNullOrBlank()) {
+                DefaultData.defaultPermissionRules()
+            } else {
+                val type = object : TypeToken<List<PermissionRule>>() {}.type
+                val list = gson.fromJson<List<PermissionRule>>(raw, type).orEmpty().filterNotNull().toMutableList()
+                DefaultData.defaultPermissionRules().forEach { defRule ->
+                    if (list.none { it.toolName.equals(defRule.toolName, ignoreCase = true) }) {
+                        list.add(defRule)
+                    }
+                }
+                list
+            }
+        }.getOrElse { DefaultData.defaultPermissionRules() }
+        savePermissionRules(currentRules)
+
+        prefs.edit().putBoolean(KEY_REA_MIGRATED_V1, true).apply()
+    }
+
     // --- Settings ---
 
     fun loadSettings(): AppSettings {
@@ -364,7 +423,7 @@ class StorageManager(private val context: Context) {
                 modelPath = engine.modelPath.orEmpty(),
                 modelDisplayName = engine.modelDisplayName.orEmpty(),
                 port = engine.port.takeIf { it in 1024..65535 } ?: 8080,
-                contextSize = engine.contextSize.takeIf { it in 512..131072 } ?: 4096,
+                contextSize = engine.contextSize.takeIf { it in 512..131072 } ?: 16384,
                 threads = engine.threads.takeIf { it in 1..32 } ?: 6,
             ),
         )
@@ -459,7 +518,6 @@ class StorageManager(private val context: Context) {
             return directPath to displayName
         }
 
-        // Fallback search in common storage locations by exact filename
         val commonDirs = listOfNotNull(
             Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
             Environment.getExternalStorageDirectory(),
@@ -520,5 +578,6 @@ class StorageManager(private val context: Context) {
         private const val KEY_COMMANDS = "ggcode_custom_commands"
         private const val KEY_MCP_SERVERS = "ggcode_mcp_servers"
         private const val KEY_PERMISSION_RULES = "ggcode_permission_rules"
+        private const val KEY_REA_MIGRATED_V1 = "ggcode_rea_migrated_v1"
     }
 }
