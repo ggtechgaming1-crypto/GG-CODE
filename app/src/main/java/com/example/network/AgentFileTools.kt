@@ -5,14 +5,22 @@ import com.example.data.PermissionRule
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.TimeUnit
+import java.util.zip.ZipFile
 
 object AgentFileTools {
 
     const val TOOL_LIST_FILES = "list_files"
     const val TOOL_READ_FILE = "read_file"
     const val TOOL_WRITE_FILE = "write_file"
+    const val TOOL_GITHUB_READ = "github_read"
+    const val TOOL_GITHUB_ACTIONS_LOGS = "github_actions_logs"
+    const val TOOL_FETCH_URL = "fetch_url"
+    const val TOOL_INSPECT_ARCHIVE = "inspect_archive"
 
     private const val MAX_LIST_ENTRIES = 250
     private const val MAX_READ_CHARS = 28_000
@@ -25,6 +33,12 @@ object AgentFileTools {
         "__pycache__",
         ".cxx",
     )
+
+    private val webClient = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .build()
 
     fun toolDefinitionsJson(): JsonArray {
         return JsonArray().apply {
@@ -107,6 +121,101 @@ object AgentFileTools {
                     required = listOf("path", "content"),
                 ),
             )
+            add(
+                buildToolSchema(
+                    name = TOOL_GITHUB_READ,
+                    description = "Browse directories or read source files from any public or private GitHub repository (REA browser tool).",
+                    properties = JsonObject().apply {
+                        add(
+                            "repo",
+                            JsonObject().apply {
+                                addProperty("type", "string")
+                                addProperty(
+                                    "description",
+                                    "Repository in 'owner/repo' format or full 'https://github.com/owner/repo' URL.",
+                                )
+                            },
+                        )
+                        add(
+                            "path",
+                            JsonObject().apply {
+                                addProperty("type", "string")
+                                addProperty("description", "Optional file or directory path inside the repository.")
+                            },
+                        )
+                        add(
+                            "branch",
+                            JsonObject().apply {
+                                addProperty("type", "string")
+                                addProperty("description", "Optional branch or tag name (defaults to repo default branch).")
+                            },
+                        )
+                    },
+                    required = listOf("repo"),
+                ),
+            )
+            add(
+                buildToolSchema(
+                    name = TOOL_GITHUB_ACTIONS_LOGS,
+                    description = "Check GitHub Actions workflow runs and read build error logs from a GitHub repository.",
+                    properties = JsonObject().apply {
+                        add(
+                            "repo",
+                            JsonObject().apply {
+                                addProperty("type", "string")
+                                addProperty("description", "Repository in 'owner/repo' format or full GitHub URL.")
+                            },
+                        )
+                        add(
+                            "run_id",
+                            JsonObject().apply {
+                                addProperty("type", "integer")
+                                addProperty("description", "Optional specific workflow run ID to inspect.")
+                            },
+                        )
+                    },
+                    required = listOf("repo"),
+                ),
+            )
+            add(
+                buildToolSchema(
+                    name = TOOL_FETCH_URL,
+                    description = "Fetch text, JSON, or HTML content from any HTTP/HTTPS URL like a browser.",
+                    properties = JsonObject().apply {
+                        add(
+                            "url",
+                            JsonObject().apply {
+                                addProperty("type", "string")
+                                addProperty("description", "Full https:// or http:// URL to fetch.")
+                            },
+                        )
+                    },
+                    required = listOf("url"),
+                ),
+            )
+            add(
+                buildToolSchema(
+                    name = TOOL_INSPECT_ARCHIVE,
+                    description = "Inspect an APK, ZIP, or JAR file: list entries, extract AndroidManifest metadata/strings, or read a specific internal text file.",
+                    properties = JsonObject().apply {
+                        add(
+                            "path",
+                            JsonObject().apply {
+                                addProperty("type", "string")
+                                addProperty("description", "Relative path in workspace or full /storage/emulated/0/... path to the .apk or .zip file.")
+                            },
+                        )
+                        add(
+                            "entry_path",
+                            JsonObject().apply {
+                                addProperty("type", "string")
+                                addProperty("description", "Optional internal file path inside the archive (e.g. AndroidManifest.xml or assets/config.json).")
+                            },
+                        )
+                    },
+                    required = listOf("path"),
+                ),
+            )
         }
     }
 
@@ -139,12 +248,18 @@ object AgentFileTools {
         }.getOrElse { JsonObject() }
 
         val path = args.get("path")?.takeIf { !it.isJsonNull }?.asString?.trim().orEmpty()
+        val repo = args.get("repo")?.takeIf { !it.isJsonNull }?.asString?.trim().orEmpty()
+        val url = args.get("url")?.takeIf { !it.isJsonNull }?.asString?.trim().orEmpty()
         val content = args.get("content")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
 
         return when (name) {
             TOOL_LIST_FILES -> (path.ifBlank { "." }) to "List files in ${path.ifBlank { "project root" }}"
             TOOL_READ_FILE -> path to "Read file $path"
             TOOL_WRITE_FILE -> path to content
+            TOOL_GITHUB_READ -> "$repo/$path" to "GitHub read: $repo ${if (path.isNotBlank()) "($path)" else ""}"
+            TOOL_GITHUB_ACTIONS_LOGS -> repo to "Read GitHub Actions logs for $repo"
+            TOOL_FETCH_URL -> url to "Fetch URL: $url"
+            TOOL_INSPECT_ARCHIVE -> path to "Inspect archive: $path"
             else -> path to argumentsJson
         }
     }
@@ -170,13 +285,16 @@ object AgentFileTools {
 
         if (matchingRules.isEmpty()) {
             return when (normalizedTool) {
-                TOOL_LIST_FILES, TOOL_READ_FILE -> PermissionAction.ALLOW
+                TOOL_LIST_FILES,
+                TOOL_READ_FILE,
+                TOOL_GITHUB_READ,
+                TOOL_GITHUB_ACTIONS_LOGS,
+                TOOL_FETCH_URL,
+                TOOL_INSPECT_ARCHIVE -> PermissionAction.ALLOW
                 else -> PermissionAction.ASK
             }
         }
 
-        // More specific rules (exact tool name + non-wildcard pattern) take precedence;
-        // on equal specificity, DENY > ASK > ALLOW for safety.
         val sorted = matchingRules.sortedWith(
             compareByDescending<PermissionRule> { specificityScore(it) }
                 .thenBy { actionSafetyPriority(it.action) },
@@ -231,33 +349,193 @@ object AgentFileTools {
         toolName: String,
         argumentsJson: String,
     ): Result<String> = runCatching {
-        require(projectRoot.isNotBlank()) {
-            "No local project folder is configured for this session."
-        }
         val args = runCatching {
             JsonParser.parseString(argumentsJson).asJsonObject
         }.getOrElse { JsonObject() }
 
         when (toolName) {
             TOOL_LIST_FILES -> {
+                require(projectRoot.isNotBlank()) { "No local project folder is configured for this session." }
                 val subPath = args.get("path")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
                 val maxDepth = args.get("max_depth")?.takeIf { !it.isJsonNull }?.asInt ?: 3
                 listFiles(projectRoot, subPath, maxDepth.coerceIn(1, 6)).getOrThrow()
             }
             TOOL_READ_FILE -> {
+                require(projectRoot.isNotBlank()) { "No local project folder is configured for this session." }
                 val path = args.get("path")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
                 val startLine = args.get("start_line")?.takeIf { !it.isJsonNull }?.asInt
                 val endLine = args.get("end_line")?.takeIf { !it.isJsonNull }?.asInt
                 readFile(projectRoot, path, startLine, endLine).getOrThrow()
             }
             TOOL_WRITE_FILE -> {
+                require(projectRoot.isNotBlank()) { "No local project folder is configured for this session." }
                 val path = args.get("path")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
                 val content = args.get("content")?.takeIf { !it.isJsonNull }?.asString
                     ?: error("Missing required 'content' argument for write_file.")
                 writeFile(projectRoot, path, content).getOrThrow()
             }
+            TOOL_GITHUB_READ -> {
+                val repo = args.get("repo")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
+                require(repo.isNotBlank()) { "Missing required 'repo' argument for github_read." }
+                val path = args.get("path")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
+                val branch = args.get("branch")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
+                GitHubUploader.readGitHubRepo(repo, path, branch).getOrThrow()
+            }
+            TOOL_GITHUB_ACTIONS_LOGS -> {
+                val repo = args.get("repo")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
+                require(repo.isNotBlank()) { "Missing required 'repo' argument for github_actions_logs." }
+                val runId = args.get("run_id")?.takeIf { !it.isJsonNull }?.asLong
+                GitHubUploader.readGitHubActionsLogs(repo, runId).getOrThrow()
+            }
+            TOOL_FETCH_URL -> {
+                val url = args.get("url")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
+                fetchUrl(url).getOrThrow()
+            }
+            TOOL_INSPECT_ARCHIVE -> {
+                val path = args.get("path")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
+                val entryPath = args.get("entry_path")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
+                inspectArchive(projectRoot, path, entryPath).getOrThrow()
+            }
             else -> error("Unknown tool: $toolName")
         }
+    }
+
+    fun fetchUrl(rawUrl: String): Result<String> = runCatching {
+        val cleanUrl = rawUrl.trim()
+        require(cleanUrl.startsWith("http://") || cleanUrl.startsWith("https://")) {
+            "URL must start with http:// or https://"
+        }
+        val req = Request.Builder()
+            .url(cleanUrl)
+            .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) GGCode-REA/1.0")
+            .get()
+            .build()
+
+        webClient.newCall(req).execute().use { resp ->
+            val body = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                error("HTTP ${resp.code} fetching $cleanUrl: ${body.take(200)}")
+            }
+            val contentType = resp.header("Content-Type").orEmpty()
+            val cleaned = if (contentType.contains("html", ignoreCase = true)) {
+                body.replace(Regex("<script[\\s\\S]*?</script>", RegexOption.IGNORE_CASE), " ")
+                    .replace(Regex("<style[\\s\\S]*?</style>", RegexOption.IGNORE_CASE), " ")
+                    .replace(Regex("<[^>]+>"), " ")
+                    .replace(Regex("\\s+"), " ")
+                    .trim()
+            } else {
+                body
+            }
+            buildString {
+                appendLine("Fetched URL: $cleanUrl (${resp.code}, $contentType)")
+                append(cleaned.take(MAX_READ_CHARS))
+                if (cleaned.length > MAX_READ_CHARS) {
+                    append("\n... (truncated at $MAX_READ_CHARS chars)")
+                }
+            }
+        }
+    }
+
+    fun inspectArchive(
+        projectRoot: String,
+        archivePath: String,
+        entryPath: String = "",
+    ): Result<String> = runCatching {
+        require(archivePath.isNotBlank()) { "Missing required 'path' argument for inspect_archive." }
+        val file = if (archivePath.startsWith("/")) {
+            File(archivePath).canonicalFile
+        } else {
+            resolveSafeFile(projectRoot, archivePath).getOrThrow()
+        }
+        require(file.exists() && file.isFile) { "Archive file not found: $archivePath" }
+
+        ZipFile(file).use { zip ->
+            val entries = zip.entries().toList().sortedBy { it.name }
+            if (entryPath.isNotBlank()) {
+                val targetEntry = entries.firstOrNull { it.name == entryPath }
+                    ?: entries.firstOrNull { it.name.equals(entryPath, ignoreCase = true) }
+                    ?: error("Entry '$entryPath' not found inside ${file.name}")
+
+                val bytes = zip.getInputStream(targetEntry).use { it.readBytes() }
+                val isBinaryXml = bytes.size >= 4 &&
+                    bytes[0] == 0x03.toByte() &&
+                    bytes[1] == 0x00.toByte() &&
+                    bytes[2] == 0x08.toByte() &&
+                    bytes[3] == 0x00.toByte()
+
+                return@use if (isBinaryXml) {
+                    val strings = extractBinaryXmlStrings(bytes)
+                    buildString {
+                        appendLine("Decoded Binary XML Strings from ${targetEntry.name} (${strings.size} strings):")
+                        strings.take(250).forEach { appendLine("- $it") }
+                    }.trimEnd()
+                } else {
+                    val text = bytes.toString(Charsets.UTF_8)
+                    buildString {
+                        appendLine("Archive Entry: ${targetEntry.name} (${bytes.size} bytes)")
+                        append(text.take(MAX_READ_CHARS))
+                        if (text.length > MAX_READ_CHARS) {
+                            append("\n... (truncated at $MAX_READ_CHARS chars)")
+                        }
+                    }.trimEnd()
+                }
+            }
+
+            buildString {
+                appendLine("Archive: ${file.name} (${entries.size} total entries)")
+                entries.take(160).forEach { e ->
+                    appendLine("- ${e.name} (${e.size} bytes)")
+                }
+                if (entries.size > 160) {
+                    appendLine("... (${entries.size - 160} more entries; pass entry_path to inspect a specific file)")
+                }
+
+                val manifestEntry = entries.firstOrNull { it.name == "AndroidManifest.xml" }
+                if (manifestEntry != null) {
+                    val mBytes = zip.getInputStream(manifestEntry).use { it.readBytes() }
+                    val strings = extractBinaryXmlStrings(mBytes)
+                    val interesting = strings.filter { s ->
+                        s.contains('.') || s.startsWith("http") || s.length in 3..60
+                    }.distinct().take(90)
+                    if (interesting.isNotEmpty()) {
+                        appendLine("\n--- AndroidManifest.xml Key Identifiers & Permissions ---")
+                        interesting.forEach { appendLine("* $it") }
+                    }
+                }
+            }.trimEnd()
+        }
+    }
+
+    private fun extractBinaryXmlStrings(bytes: ByteArray): List<String> {
+        val found = LinkedHashSet<String>()
+        val asciiBuf = StringBuilder()
+        for (b in bytes) {
+            val c = b.toInt() and 0xFF
+            if (c in 32..126) {
+                asciiBuf.append(c.toChar())
+            } else {
+                if (asciiBuf.length >= 4) {
+                    found.add(asciiBuf.toString())
+                }
+                asciiBuf.clear()
+            }
+        }
+        val utf16Buf = StringBuilder()
+        var i = 0
+        while (i + 1 < bytes.size) {
+            val lo = bytes[i].toInt() and 0xFF
+            val hi = bytes[i + 1].toInt() and 0xFF
+            if (hi == 0 && lo in 32..126) {
+                utf16Buf.append(lo.toChar())
+            } else {
+                if (utf16Buf.length >= 4) {
+                    found.add(utf16Buf.toString())
+                }
+                utf16Buf.clear()
+            }
+            i += 2
+        }
+        return found.toList()
     }
 
     fun resolveSafeFile(projectRoot: String, relativePath: String): Result<File> = runCatching {
