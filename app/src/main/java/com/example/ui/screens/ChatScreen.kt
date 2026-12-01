@@ -3,6 +3,8 @@ package com.example.ui.screens
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Environment
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -107,6 +109,8 @@ import com.example.viewmodel.GGCodeUiState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -452,7 +456,7 @@ fun ChatScreen(
                             } else {
                                 Icon(
                                     imageVector = Icons.Outlined.AttachFile,
-                                    contentDescription = "Attach photo, video, or file",
+                                    contentDescription = "Attach APK, photo, or file",
                                     tint = scheme.primary,
                                 )
                             }
@@ -463,7 +467,7 @@ fun ChatScreen(
                             onValueChange = { inputText = it },
                             placeholder = {
                                 Text(
-                                    text = "Ask GG Code or attach files…",
+                                    text = "Ask GG Code or attach APK/files…",
                                     style = MaterialTheme.typography.bodyMedium,
                                 )
                             },
@@ -839,7 +843,31 @@ private suspend fun readAttachmentFromUri(
         }
 
         val mimeType = resolver.getType(uri) ?: "application/octet-stream"
-        val lowerName = fileName.lowercase()
+        val lowerName = fileName.lowercase(Locale.US)
+        val archiveExtensions = setOf(".apk", ".zip", ".jar", ".aab", ".xapk")
+        val isArchive = archiveExtensions.any { lowerName.endsWith(it) } ||
+            mimeType.contains("android.package-archive", ignoreCase = true) ||
+            mimeType.contains("zip", ignoreCase = true) ||
+            mimeType.contains("java-archive", ignoreCase = true)
+
+        if (isArchive) {
+            val resolvedPath = resolveArchiveLocalPath(context, uri, fileName)
+                ?: return@runCatching null
+            val finalFile = File(resolvedPath)
+            val actualArchiveSize = if (finalFile.exists()) finalFile.length() else sizeBytes
+            return@runCatching ChatAttachment(
+                fileName = fileName,
+                mimeType = mimeType,
+                sizeBytes = actualArchiveSize,
+                textContent = buildString {
+                    appendLine("Attached Archive/APK File: $fileName (${formatFileSize(actualArchiveSize)})")
+                    appendLine("Local Path: $resolvedPath")
+                    append("Use the inspect_archive tool with path=\"$resolvedPath\" to inspect its AndroidManifest.xml, classes.dex, assets, and structure.")
+                },
+                base64Data = null,
+            )
+        }
+
         val textExtensions = setOf(
             ".kt", ".java", ".py", ".js", ".ts", ".jsx", ".tsx",
             ".html", ".css", ".xml", ".json", ".md", ".txt", ".log",
@@ -878,6 +906,81 @@ private suspend fun readAttachmentFromUri(
             )
         }
     }.getOrNull()
+}
+
+private fun resolveArchiveLocalPath(
+    context: Context,
+    uri: Uri,
+    fileName: String,
+): String? {
+    if (uri.scheme == "file") {
+        return uri.path
+    }
+
+    val directPath = runCatching {
+        if (DocumentsContract.isDocumentUri(context, uri)) {
+            val docId = DocumentsContract.getDocumentId(uri)
+            when (uri.authority) {
+                "com.android.externalstorage.documents" -> {
+                    val split = docId.split(":", limit = 2)
+                    val volume = split.getOrElse(0) { "" }
+                    val rel = split.getOrElse(1) { "" }.trimStart('/')
+                    if (volume.equals("primary", ignoreCase = true)) {
+                        val base = Environment.getExternalStorageDirectory().absolutePath
+                        if (rel.isEmpty()) base else "$base/$rel"
+                    } else if (volume.isNotEmpty()) {
+                        val base = "/storage/$volume"
+                        if (rel.isEmpty()) base else "$base/$rel"
+                    } else {
+                        null
+                    }
+                }
+                "com.android.providers.downloads.documents" -> {
+                    if (docId.startsWith("raw:")) docId.removePrefix("raw:") else null
+                }
+                else -> null
+            }
+        } else {
+            null
+        }
+    }.getOrNull()
+
+    if (!directPath.isNullOrBlank() && File(directPath).exists()) {
+        return directPath
+    }
+
+    val commonDirs = listOfNotNull(
+        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+        Environment.getExternalStorageDirectory(),
+        File(Environment.getExternalStorageDirectory(), "GGCode"),
+        File(Environment.getExternalStorageDirectory(), "Documents"),
+    )
+    for (dir in commonDirs) {
+        val candidate = File(dir, fileName)
+        if (candidate.exists() && candidate.isFile) {
+            return candidate.absolutePath
+        }
+    }
+
+    return runCatching {
+        val cacheDir = File(context.cacheDir, "rea_archives").apply { mkdirs() }
+        val safeName = fileName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        val targetFile = File(cacheDir, safeName)
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            targetFile.outputStream().use { output ->
+                input.copyTo(output)
+            }
+        } ?: return@runCatching null
+        targetFile.absolutePath
+    }.getOrNull()
+}
+
+private fun formatFileSize(bytes: Long): String {
+    if (bytes <= 0L) return "unknown size"
+    val kb = bytes / 1024.0
+    if (kb < 1024.0) return String.format(Locale.US, "%.1f KB", kb)
+    val mb = kb / 1024.0
+    return String.format(Locale.US, "%.2f MB", mb)
 }
 
 @Composable
@@ -976,7 +1079,7 @@ private fun ChatEmptySuggestions(
             Triple("Explain this project", Icons.Outlined.FolderCopy, "Inspect architecture & entry points"),
             Triple("Find and fix bugs", Icons.Outlined.BugReport, "Audit files for crashes & logic errors"),
             Triple("Write tests for this code", Icons.Outlined.Science, "Generate unit tests for core logic"),
-            Triple("/init", Icons.Outlined.Terminal, "Scan workspace files & build summary"),
+            Triple("/rea ", Icons.Outlined.Terminal, "Reverse-engineer an attached APK or GitHub repo"),
         )
     }
 
@@ -1009,7 +1112,7 @@ private fun ChatEmptySuggestions(
         )
         Spacer(modifier = Modifier.height(4.dp))
         Text(
-            text = "Ready to read, analyze, and edit files in your local workspace.",
+            text = "Ready to read, reverse-engineer, and edit files in your workspace.",
             style = MaterialTheme.typography.bodySmall,
             color = scheme.onSurfaceVariant,
         )
@@ -1046,7 +1149,7 @@ private fun SuggestionActionCard(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .testTag("suggestion_${title.lowercase().replace(" ", "_").replace("/", "cmd_")}"),
+            .testTag("suggestion_${title.trim().lowercase().replace(" ", "_").replace("/", "cmd_")}"),
     ) {
         Row(
             modifier = Modifier
