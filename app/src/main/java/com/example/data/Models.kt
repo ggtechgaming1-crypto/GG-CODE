@@ -142,7 +142,7 @@ data class LocalEngineConfig(
     val modelPath: String = "",
     val modelDisplayName: String = "",
     val port: Int = 8080,
-    val contextSize: Int = 4096,
+    val contextSize: Int = 16384,
     val threads: Int = 6,
 )
 
@@ -169,6 +169,7 @@ data class AppBackup(
 
 object DefaultData {
     const val OFFLINE_PROVIDER_ID = "builtin_offline_local_qwen"
+    const val REA_SKILL_ID = "skill_rea_reverse_engineering"
 
     fun offlineLocalProvider(port: Int = 8080): ApiProvider = ApiProvider(
         id = OFFLINE_PROVIDER_ID,
@@ -180,6 +181,25 @@ object DefaultData {
         priorityOrder = 99,
         models = listOf("local-gguf-model"),
         selectedModel = "local-gguf-model",
+    )
+
+    fun reaSkill(): Skill = Skill(
+        id = REA_SKILL_ID,
+        name = "REA (Reverse Engineering Anything)",
+        description = "Inspect GitHub repos, CI build logs, APKs/ZIPs, and web APIs like a browser to reverse-engineer and rebuild clean code",
+        instructions = """
+You have built-in REA (Reverse Engineering Anything) capabilities and tools:
+1. `github_read`: Browse directories and read source files from any public or private GitHub repo (using owner/repo or full https://github.com/... URL).
+2. `github_actions_logs`: Fetch recent GitHub Actions workflow runs and read exact CI build failure logs directly without needing screenshots.
+3. `inspect_archive`: Inspect .apk, .zip, or .jar archives—list internal files, read text/XML/JSON entries, and extract package/permissions/activities from binary AndroidManifest.xml.
+4. `fetch_url`: Fetch web pages, raw files, or REST API endpoints over HTTP/HTTPS.
+
+REA Workflow:
+- When asked to reverse-engineer a GitHub repo, URL, APK, or local project, first map its structure, manifests, dependencies, and entry points using your inspection tools.
+- Never copy obfuscated or broken boilerplate blindly; understand the architecture, APIs, and data flow, then write clean, idiomatic, ready-to-compile Kotlin/Compose code with `write_file`.
+- When debugging a GitHub Actions build failure, call `github_actions_logs` on the repo first to read the exact compiler/Gradle error before patching files.
+        """.trimIndent(),
+        enabled = true,
     )
 
     fun defaultPermissionRules(): List<PermissionRule> = listOf(
@@ -198,6 +218,34 @@ object DefaultData {
             enabled = true,
         ),
         PermissionRule(
+            id = "rule_github_read",
+            toolName = "github_read",
+            pathPattern = "*",
+            action = PermissionAction.ALLOW,
+            enabled = true,
+        ),
+        PermissionRule(
+            id = "rule_github_actions_logs",
+            toolName = "github_actions_logs",
+            pathPattern = "*",
+            action = PermissionAction.ALLOW,
+            enabled = true,
+        ),
+        PermissionRule(
+            id = "rule_fetch_url",
+            toolName = "fetch_url",
+            pathPattern = "*",
+            action = PermissionAction.ALLOW,
+            enabled = true,
+        ),
+        PermissionRule(
+            id = "rule_inspect_archive",
+            toolName = "inspect_archive",
+            pathPattern = "*",
+            action = PermissionAction.ALLOW,
+            enabled = true,
+        ),
+        PermissionRule(
             id = "rule_write_file",
             toolName = "write_file",
             pathPattern = "*",
@@ -208,6 +256,12 @@ object DefaultData {
 
     fun defaultCustomCommands(): List<CustomCommand> = listOf(
         CustomCommand(
+            id = "cmd_rea",
+            trigger = "/rea",
+            description = "Reverse-engineer a GitHub repo URL, APK/ZIP file, or web API",
+            promptTemplate = "Use REA (Reverse Engineering Anything) tools (github_read, inspect_archive, fetch_url, list_files, read_file) to inspect the target thoroughly. Break down its architecture, dependencies, manifest/config, and core logic, then provide clean implementation or fixes.",
+        ),
+        CustomCommand(
             id = "cmd_init",
             trigger = "/init",
             description = "Inspect the project workspace and generate a concise project summary",
@@ -216,8 +270,8 @@ object DefaultData {
         CustomCommand(
             id = "cmd_fix",
             trigger = "/fix",
-            description = "Scan files for bugs and propose targeted fixes",
-            promptTemplate = "Analyze the project files for bugs, crashes, edge cases, or logic errors. Explain each issue briefly and apply minimal, clean fixes.",
+            description = "Scan files or GitHub Actions logs for bugs and apply targeted fixes",
+            promptTemplate = "Analyze the project files (and check github_actions_logs if a GitHub repo is mentioned) for build errors, crashes, or logic bugs. Explain each issue briefly and apply clean fixes.",
         ),
         CustomCommand(
             id = "cmd_tests",
@@ -228,6 +282,7 @@ object DefaultData {
     )
 
     fun defaultSkills(): List<Skill> = listOf(
+        reaSkill(),
         Skill(
             id = "skill_clean_kotlin",
             name = "Clean Android & Kotlin",
