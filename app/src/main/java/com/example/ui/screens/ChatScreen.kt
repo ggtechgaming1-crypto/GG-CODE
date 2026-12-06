@@ -1,4 +1,5 @@
 package com.example.ui.screens
+import androidx.compose.runtime.remember
 import com.example.voice.VoiceUiState
 import androidx.compose.material.icons.rounded.StopCircle
 import androidx.compose.material.icons.rounded.VolumeOff
@@ -134,6 +135,7 @@ fun ChatScreen(
     onClearSpokenInput: () -> Unit = {},
     onToggleAutoSpeak: () -> Unit = {},
     onStopSpeaking: () -> Unit = {},
+    onSpeakMessage: (String) -> Unit = {},
     onStopGeneration: () -> Unit,
     onClearMessages: () -> Unit,
     onApproveTool: (Boolean) -> Unit,
@@ -148,6 +150,10 @@ fun ChatScreen(
     val attachScope = rememberCoroutineScope()
 
     var inputText by rememberSaveable { mutableStateOf("") }
+    var speakingMessageId by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(voiceState.isSpeaking) {
+        if (!voiceState.isSpeaking) speakingMessageId = null
+    }
 
     LaunchedEffect(voiceState.spokenText, voiceState.isListening) {
         if (voiceState.spokenText.isNotBlank() && !voiceState.isListening) {
@@ -513,24 +519,7 @@ fun ChatScreen(
                             )
                         }
 
-                        IconButton(
-                            onClick = {
-                                if (voiceState.isSpeaking) onStopSpeaking() else onToggleAutoSpeak()
-                            },
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("tts_speaker_button"),
-                        ) {
-                            Icon(
-                                imageVector = when {
-                                    voiceState.isSpeaking -> Icons.Rounded.StopCircle
-                                    voiceState.ttsEnabled -> Icons.Rounded.VolumeUp
-                                    else -> Icons.Rounded.VolumeOff
-                                },
-                                contentDescription = "Text to speech (TTS)",
-                                tint = if (voiceState.isSpeaking || voiceState.ttsEnabled) scheme.primary else scheme.onSurfaceVariant,
-                            )
-                        }
+                        
 
                         OutlinedTextField(
                             value = inputText,
@@ -670,6 +659,12 @@ fun ChatScreen(
                             onDenyTool = onDenyTool,
                             onSaveCodeFile = onSaveCodeFile,
                             onSaveAllCodeFiles = onSaveAllCodeFiles,
+                            isSpeaking = voiceState.isSpeaking && speakingMessageId == message.id,
+                            onSpeak = {
+                                speakingMessageId = message.id
+                                onSpeakMessage(message.content)
+                            },
+                            onStopSpeak = { onStopSpeaking() },
                         )
                     }
                 }
@@ -1252,6 +1247,9 @@ private fun SuggestionActionCard(
 
 @Composable
 private fun ChatMessageItem(
+    isSpeaking: Boolean = false,
+    onSpeak: () -> Unit = {},
+    onStopSpeak: () -> Unit = {},
     message: ChatMessage,
     pendingToolId: String?,
     canSaveFiles: Boolean = false,
@@ -1395,6 +1393,27 @@ private fun ChatMessageItem(
                     style = MaterialTheme.typography.bodySmall,
                     color = scheme.onSurfaceVariant,
                 )
+            }
+
+            if (message.content.isNotBlank() && !message.isStreaming && !message.isError) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    IconButton(
+                        onClick = { if (isSpeaking) onStopSpeak() else onSpeak() },
+                        modifier = Modifier
+                            .size(36.dp)
+                            .testTag("message_speaker_button"),
+                    ) {
+                        Icon(
+                            imageVector = if (isSpeaking) Icons.Rounded.StopCircle else Icons.Rounded.VolumeUp,
+                            contentDescription = if (isSpeaking) "Stop speaking" else "Speak message",
+                            tint = if (isSpeaking) scheme.primary else scheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
             }
 
             if (message.toolCalls.isNotEmpty()) {

@@ -41,6 +41,15 @@ class VoiceManager(private val context: Context) {
                     tts?.language = Locale.US
                 }
                 tts?.setSpeechRate(1.0f)
+                tts?.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) {}
+                    override fun onDone(utteranceId: String?) {
+                        _voiceState.value = _voiceState.value.copy(isSpeaking = false)
+                    }
+                    override fun onError(utteranceId: String?) {
+                        _voiceState.value = _voiceState.value.copy(isSpeaking = false)
+                    }
+                })
                 isTtsReady = true
             }
         }

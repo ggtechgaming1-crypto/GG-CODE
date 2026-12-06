@@ -1,5 +1,6 @@
 package com.example
 
+import androidx.compose.runtime.collectAsState
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -226,6 +227,13 @@ fun GGCodeApp(
                             onDenyTool = { viewModel.denyPendingTool() },
                             onSaveCodeFile = { path, code -> viewModel.saveSingleFileToWorkspace(path, code) },
                             onSaveAllCodeFiles = { files -> viewModel.saveMultipleFilesToWorkspace(files) },
+                            voiceState = viewModel.voiceState.collectAsState().value,
+                            onStartVoiceInput = { viewModel.startVoiceInput() },
+                            onStopVoiceInput = { viewModel.stopVoiceInput() },
+                            onClearSpokenInput = { viewModel.clearSpokenInput() },
+                            onToggleAutoSpeak = { viewModel.toggleAutoSpeak() },
+                            onStopSpeaking = { viewModel.stopSpeaking() },
+                            onSpeakMessage = { viewModel.speakMessage(it) },
                         )
                     }
 
