@@ -554,7 +554,7 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
         generationJob = null
         _uiState.value.activeSessionId?.let { finalizeAnyStreamingMessages(it) }
         _uiState.update { it.copy(isGenerating = false, pendingToolApproval = null) }
-                speakLatestAssistantMessage(sessionId)
+                _uiState.value.activeSessionId?.let { speakLatestAssistantMessage(it) }
     }
 
     // --- Providers & Model Fetching ---

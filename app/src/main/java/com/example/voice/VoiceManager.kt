@@ -58,7 +58,7 @@ class VoiceManager(private val context: Context) {
         if (!isTtsReady || text.isBlank()) return
 
         val cleanText = text
-            .replace(Regex("```[\s\S]*?```"), " Code block screen par dikhaya gaya hai. ")
+            .replace(Regex("```[\\s\\S]*?```"), " Code block screen par dikhaya gaya hai. ")
             .replace(Regex("[*#_`~]"), "")
             .take(1500)
 
