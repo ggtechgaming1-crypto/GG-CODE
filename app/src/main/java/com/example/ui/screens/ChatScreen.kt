@@ -1,4 +1,10 @@
 package com.example.ui.screens
+import com.example.voice.VoiceUiState
+import androidx.compose.material.icons.rounded.StopCircle
+import androidx.compose.material.icons.rounded.VolumeOff
+import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.rounded.Mic
 
 import android.content.Context
 import android.content.Intent
@@ -122,6 +128,12 @@ fun ChatScreen(
     onSelectModel: (providerId: String, modelId: String) -> Unit,
     onSelectReasoningEffort: (ReasoningEffort) -> Unit,
     onSendMessage: (String, List<ChatAttachment>) -> Unit,
+    voiceState: VoiceUiState = VoiceUiState(),
+    onStartVoiceInput: () -> Unit = {},
+    onStopVoiceInput: () -> Unit = {},
+    onClearSpokenInput: () -> Unit = {},
+    onToggleAutoSpeak: () -> Unit = {},
+    onStopSpeaking: () -> Unit = {},
     onStopGeneration: () -> Unit,
     onClearMessages: () -> Unit,
     onApproveTool: (Boolean) -> Unit,
@@ -136,6 +148,17 @@ fun ChatScreen(
     val attachScope = rememberCoroutineScope()
 
     var inputText by rememberSaveable { mutableStateOf("") }
+
+    LaunchedEffect(voiceState.spokenText, voiceState.isListening) {
+        if (voiceState.spokenText.isNotBlank() && !voiceState.isListening) {
+            inputText = if (inputText.isBlank()) {
+                voiceState.spokenText
+            } else {
+                inputText.trimEnd() + " " + voiceState.spokenText
+            }
+            onClearSpokenInput()
+        }
+    }
     var pendingAttachments by remember { mutableStateOf<List<ChatAttachment>>(emptyList()) }
     var isReadingAttachment by remember { mutableStateOf(false) }
     var modelMenuExpanded by remember { mutableStateOf(false) }
@@ -460,6 +483,53 @@ fun ChatScreen(
                                     tint = scheme.primary,
                                 )
                             }
+                        }
+
+                        val micPermissionLauncher = rememberLauncherForActivityResult(
+                            contract = ActivityResultContracts.RequestPermission()
+                        ) { granted ->
+                            if (granted) {
+                                if (voiceState.isListening) onStopVoiceInput() else onStartVoiceInput()
+                            }
+                        }
+
+                        IconButton(
+                            onClick = {
+                                if (voiceState.isListening) {
+                                    onStopVoiceInput()
+                                } else {
+                                    micPermissionLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
+                                }
+                            },
+                            enabled = !uiState.isGenerating,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("stt_mic_button"),
+                        ) {
+                            Icon(
+                                imageVector = if (voiceState.isListening) Icons.Rounded.Mic else Icons.Outlined.Mic,
+                                contentDescription = "Voice input (STT)",
+                                tint = if (voiceState.isListening) scheme.primary else scheme.onSurfaceVariant,
+                            )
+                        }
+
+                        IconButton(
+                            onClick = {
+                                if (voiceState.isSpeaking) onStopSpeaking() else onToggleAutoSpeak()
+                            },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("tts_speaker_button"),
+                        ) {
+                            Icon(
+                                imageVector = when {
+                                    voiceState.isSpeaking -> Icons.Rounded.StopCircle
+                                    voiceState.ttsEnabled -> Icons.Rounded.VolumeUp
+                                    else -> Icons.Rounded.VolumeOff
+                                },
+                                contentDescription = "Text to speech (TTS)",
+                                tint = if (voiceState.isSpeaking || voiceState.ttsEnabled) scheme.primary else scheme.onSurfaceVariant,
+                            )
                         }
 
                         OutlinedTextField(

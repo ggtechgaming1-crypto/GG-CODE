@@ -28,6 +28,8 @@ import com.example.service.LlmServerStatus
 import com.example.service.LocalLlmService
 import com.example.service.LocalLlmState
 import com.example.ui.theme.ThemeMode
+import com.example.voice.VoiceManager
+import com.example.voice.VoiceUiState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -75,6 +77,8 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
     private val appContext = application.applicationContext
     private val storage = StorageManager(appContext)
     private val apiClient = OpenAiClient()
+    private val voiceManager = VoiceManager(appContext)
+    val voiceState: StateFlow<VoiceUiState> = voiceManager.voiceState
 
     private val _uiState = MutableStateFlow(loadInitialState())
     val uiState: StateFlow<GGCodeUiState> = _uiState.asStateFlow()
@@ -550,6 +554,7 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
         generationJob = null
         _uiState.value.activeSessionId?.let { finalizeAnyStreamingMessages(it) }
         _uiState.update { it.copy(isGenerating = false, pendingToolApproval = null) }
+                speakLatestAssistantMessage(sessionId)
     }
 
     // --- Providers & Model Fetching ---
@@ -955,6 +960,46 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
     }
+
+    // --- Voice (TTS & STT) ---
+
+    fun startVoiceInput(languageTag: String = "hi-IN") {
+        voiceManager.startListening(languageTag)
+    }
+
+    fun stopVoiceInput() {
+        voiceManager.stopListening()
+    }
+
+    fun clearSpokenInput() {
+        voiceManager.clearSpokenText()
+    }
+
+    fun toggleAutoSpeak() {
+        voiceManager.setTtsEnabled(!voiceManager.voiceState.value.ttsEnabled)
+    }
+
+    fun speakMessage(text: String) {
+        voiceManager.speak(text, force = true)
+    }
+
+    fun stopSpeaking() {
+        voiceManager.stopSpeaking()
+    }
+
+    private fun speakLatestAssistantMessage(sessionId: String) {
+        val session = _uiState.value.sessions.firstOrNull { it.id == sessionId } ?: return
+        val lastAssistant = session.messages.lastOrNull { it.role == MessageRole.ASSISTANT } ?: return
+        if (lastAssistant.content.isNotBlank()) {
+            voiceManager.speak(lastAssistant.content, force = false)
+        }
+    }
+
+    override fun onCleared() {
+        voiceManager.release()
+        super.onCleared()
+    }
+
 
     private fun pickDefaultProvider(providers: List<ApiProvider>): ApiProvider? {
         val enabled = providers.filter { it.enabled }.sortedBy { it.priorityOrder }
