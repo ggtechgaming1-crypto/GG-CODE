@@ -489,50 +489,13 @@ fun SettingsScreen(
                     }
                 }
 
-                // 4. AGENT PERMISSIONS & ANDROID SYSTEM SHORTCUTS
+                // 4. AGENT APPROVAL & PERMISSION RULES
                 item(key = "section_permissions") {
-                    val hasAllFiles = isAllFilesAccessGranted()
-                    val isBatteryIgnored = isIgnoringBatteryOptimizations(context)
-                    val hasNotifications = isNotificationPermissionGranted(context)
-
                     SettingsSectionCard(
-                        title = "Permissions & System Access",
-                        subtitle = "Workspace file access, background stability, and agent approval rules",
+                        title = "Agent Approval & Rules",
+                        subtitle = "Control automatic approvals and tool path rules for AI actions",
                         icon = Icons.Outlined.Security,
                     ) {
-                        SystemPermissionRow(
-                            icon = Icons.Outlined.Storage,
-                            title = "All Files Access (MANAGE_EXTERNAL_STORAGE)",
-                            status = if (hasAllFiles) "Granted" else "Required for local folders",
-                            granted = hasAllFiles,
-                            onClick = { openAllFilesAccessSettings(context) },
-                            tag = "shortcut_all_files_button",
-                        )
-                        SystemPermissionRow(
-                            icon = Icons.Outlined.BatteryChargingFull,
-                            title = "Battery Optimization",
-                            status = if (isBatteryIgnored) "Unrestricted" else "Tap to keep LLM alive",
-                            granted = isBatteryIgnored,
-                            onClick = { openBatteryOptimizationSettings(context) },
-                            tag = "shortcut_battery_button",
-                        )
-                        SystemPermissionRow(
-                            icon = Icons.Outlined.NotificationsActive,
-                            title = "Notifications",
-                            status = if (hasNotifications) "Allowed" else "Tap to enable status alerts",
-                            granted = hasNotifications,
-                            onClick = {
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotifications) {
-                                    notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                } else {
-                                    openNotificationSettings(context)
-                                }
-                            },
-                            tag = "shortcut_notifications_button",
-                        )
-
-                        HorizontalDivider(color = scheme.outlineVariant)
-
                         SettingsSwitchRow(
                             title = "Auto-approve all permissions",
                             subtitle = "Allow agent file edits without prompting before each write_file",

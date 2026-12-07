@@ -117,6 +117,7 @@ class OpenAiClient {
         activeSkills: List<Skill>,
         activeMcpServers: List<McpServerConfig>,
         reasoningEffort: ReasoningEffort,
+        toolsEnabled: Boolean = true,
     ): Flow<StreamEvent> = channelFlow {
         val candidates = buildProviderQueue(
             primaryProvider = primaryProvider,
@@ -160,7 +161,7 @@ class OpenAiClient {
                     modelId = modelId,
                     systemPrompt = systemPrompt,
                     messages = messages,
-                    includeTools = projectPath.isNotBlank(),
+                    includeTools = toolsEnabled && projectPath.isNotBlank(),
                     reasoningEffort = reasoningEffort,
                     onCallCreated = { activeCall = it },
                     onSelected = {
@@ -416,10 +417,14 @@ class OpenAiClient {
         for (index in valid.indices.reversed()) {
             val original = valid[index]
             val isLatestTurn = index >= valid.lastIndex - 2
-            val cleaned = if (!isLatestTurn && original.role == MessageRole.TOOL && original.content.length > 600) {
-                original.copy(content = original.content.take(600) + "\n...[truncated]")
-            } else {
-                original
+            val toolLimit = if (isLocalOffline) 320 else 600
+            val assistantLimit = if (isLocalOffline) 1200 else 6000
+            val cleaned = when {
+                !isLatestTurn && original.role == MessageRole.TOOL && original.content.length > toolLimit ->
+                    original.copy(content = original.content.take(toolLimit) + "\n...[compressed]")
+                !isLatestTurn && original.role == MessageRole.ASSISTANT && original.content.length > assistantLimit ->
+                    original.copy(content = original.content.take(assistantLimit) + "\n...[compressed]")
+                else -> original
             }
 
             val msgChars = cleaned.content.length +

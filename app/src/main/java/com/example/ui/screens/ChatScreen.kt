@@ -110,6 +110,10 @@ import com.example.ui.components.MarkdownMessageContent
 import com.example.ui.components.ThinkingCollapsibleBox
 import com.example.ui.components.ToolApprovalDialog
 import com.example.ui.components.ToolCallStatusCard
+import com.example.ui.components.PermissionHelper
+import com.example.ui.components.LiveWebPreviewDialog
+import androidx.compose.material.icons.filled.PlayArrow
+import android.widget.Toast
 import com.example.ui.theme.CodeLabelStyle
 import com.example.ui.theme.GGCodeTheme
 import com.example.viewmodel.GGCodeUiState
@@ -128,6 +132,7 @@ fun ChatScreen(
     onOpenSettings: () -> Unit,
     onSelectModel: (providerId: String, modelId: String) -> Unit,
     onSelectReasoningEffort: (ReasoningEffort) -> Unit,
+    onToggleToolsEnabled: (Boolean) -> Unit = {},
     onSendMessage: (String, List<ChatAttachment>) -> Unit,
     voiceState: VoiceUiState = VoiceUiState(),
     onStartVoiceInput: () -> Unit = {},
@@ -171,6 +176,7 @@ fun ChatScreen(
     var commandMenuExpanded by remember { mutableStateOf(false) }
     var showGitHubDialog by remember { mutableStateOf(false) }
     var showFileExplorer by remember { mutableStateOf(false) }
+    var previewProjectFile by remember { mutableStateOf<File?>(null) }
 
     val filePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments(),
@@ -194,9 +200,14 @@ fun ChatScreen(
         session?.messages.orEmpty().filter { it.role != MessageRole.TOOL }
     }
 
-    LaunchedEffect(visibleMessages.size, visibleMessages.lastOrNull()?.content?.length) {
+    LaunchedEffect(visibleMessages.size) {
         if (visibleMessages.isNotEmpty()) {
             listState.animateScrollToItem(visibleMessages.lastIndex)
+        }
+    }
+    LaunchedEffect(visibleMessages.lastOrNull()?.content?.length) {
+        if (uiState.isGenerating && visibleMessages.isNotEmpty()) {
+            listState.scrollToItem(visibleMessages.lastIndex)
         }
     }
 
@@ -285,6 +296,35 @@ fun ChatScreen(
                 },
                 actions = {
                     if (!session?.projectPath.isNullOrBlank()) {
+                        IconButton(
+                            onClick = {
+                                val rootPath = session?.projectPath.orEmpty()
+                                val entry = PermissionHelper.findPreviewableEntryFile(rootPath)
+                                if (entry != null) {
+                                    previewProjectFile = entry
+                                } else {
+                                    val apk = PermissionHelper.findLatestApkInProject(rootPath)
+                                    if (apk != null) {
+                                        PermissionHelper.installApk(screenContext, apk).onFailure { err ->
+                                            Toast.makeText(screenContext, err.message, Toast.LENGTH_LONG).show()
+                                        }
+                                    } else {
+                                        Toast.makeText(
+                                            screenContext,
+                                            "No index.html or APK found in this workspace yet.",
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                    }
+                                }
+                            },
+                            modifier = Modifier.testTag("project_live_preview_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.PlayArrow,
+                                contentDescription = "Live preview app",
+                                tint = extended.liveStatus,
+                            )
+                        }
                         IconButton(
                             onClick = { showFileExplorer = true },
                             modifier = Modifier.testTag("file_explorer_button"),
@@ -399,6 +439,18 @@ fun ChatScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        val toolsActive = !(session?.toolsDisabled ?: false)
+                        FilterChip(
+                            selected = toolsActive,
+                            onClick = { onToggleToolsEnabled(!toolsActive) },
+                            label = {
+                                Text(
+                                    text = if (toolsActive) "Tools: ON" else "Tools: OFF",
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
+                            },
+                            modifier = Modifier.testTag("tools_toggle_chip"),
+                        )
                         Text(
                             text = "Effort:",
                             style = CodeLabelStyle,
@@ -684,6 +736,14 @@ fun ChatScreen(
         ProjectFileExplorerDialog(
             projectPath = session.projectPath,
             onDismiss = { showFileExplorer = false },
+        )
+    }
+
+    previewProjectFile?.let { entryFile ->
+        LiveWebPreviewDialog(
+            title = "Preview: ${entryFile.name}",
+            projectFilePath = entryFile.absolutePath,
+            onDismiss = { previewProjectFile = null },
         )
     }
 

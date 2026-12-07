@@ -67,6 +67,10 @@ import com.example.ui.theme.CodeTextStyle
 import com.example.ui.theme.GGCodeTheme
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import kotlinx.coroutines.delay
+import java.io.File
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import androidx.compose.runtime.produceState
 
 private sealed interface MarkdownBlock {
     data class Prose(val text: String) : MarkdownBlock
@@ -631,10 +635,21 @@ fun ToolCallStatusCard(
             }
 
             val cardContext = LocalContext.current
-            val detectedApkFile = remember(toolCall.resultOutput, toolCall.targetPath) {
-                PermissionHelper.findExistingApkInText(
-                    "${toolCall.targetPath}\n${toolCall.resultOutput}",
-                )
+            val detectedApkFile by produceState<File?>(
+                initialValue = null,
+                key1 = toolCall.status,
+                key2 = toolCall.resultOutput,
+                key3 = toolCall.targetPath,
+            ) {
+                value = if (toolCall.status == ToolCallStatus.EXECUTED) {
+                    withContext(Dispatchers.IO) {
+                        PermissionHelper.findExistingApkInText(
+                            "${toolCall.targetPath}\n${toolCall.resultOutput}",
+                        )
+                    }
+                } else {
+                    null
+                }
             }
 
             // Live Termux output preview (memoized for zero UI lag)

@@ -78,6 +78,7 @@ data class Session(
     val activeProviderId: String? = null,
     val activeModelId: String? = null,
     val reasoningEffort: ReasoningEffort = ReasoningEffort.AUTO,
+    val toolsDisabled: Boolean = false,
     val messages: List<ChatMessage> = emptyList(),
 )
 

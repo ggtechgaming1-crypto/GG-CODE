@@ -202,6 +202,10 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
         updateSession(sessionId) { it.copy(reasoningEffort = effort) }
     }
 
+    fun updateSessionToolsEnabled(sessionId: String, enabled: Boolean) {
+        updateSession(sessionId) { it.copy(toolsDisabled = !enabled) }
+    }
+
     fun clearSessionMessages(sessionId: String) {
         stopGeneration()
         updateSession(sessionId) { it.copy(messages = emptyList(), updatedAt = System.currentTimeMillis()) }
@@ -358,6 +362,7 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
                         activeSkills = snapshot.allActiveSkills,
                         activeMcpServers = snapshot.mcpServers,
                         reasoningEffort = currentSession.reasoningEffort,
+                        toolsEnabled = !currentSession.toolsDisabled,
                     ).collect { event ->
                         when (event) {
                             is StreamEvent.ProviderSelected -> {
@@ -528,6 +533,9 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
                                 timestamp = System.currentTimeMillis(),
                             ),
                         )
+                    }
+                    if (repeatedCallCount > 0 && repeatedCallCount == receivedToolCalls.size) {
+                        break
                     }
                 }
             } catch (_: CancellationException) {

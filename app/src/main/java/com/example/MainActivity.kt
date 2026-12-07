@@ -79,23 +79,6 @@ fun GGCodeApp(
     val currentRoute = navBackStackEntry?.destination?.route
     var activeModelPath by remember { mutableStateOf("") }
 
-    val termuxPermLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission(),
-        onResult = { },
-    )
-    LaunchedEffect(Unit) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            val perm = "com.termux.permission.RUN_COMMAND"
-            val termuxInstalled = runCatching {
-                context.packageManager.getPackageInfo("com.termux", 0)
-            }.isSuccess
-            if (termuxInstalled &&
-                ContextCompat.checkSelfPermission(context, perm) != PackageManager.PERMISSION_GRANTED
-            ) {
-                termuxPermLauncher.launch(perm)
-            }
-        }
-    }
 
     LaunchedEffect(uiState.snackbarMessage) {
         val message = uiState.snackbarMessage
@@ -248,6 +231,11 @@ fun GGCodeApp(
                             onSelectReasoningEffort = { effort ->
                                 uiState.activeSessionId?.let { sessionId ->
                                     viewModel.updateSessionReasoningEffort(sessionId, effort)
+                                }
+                            },
+                            onToggleToolsEnabled = { enabled ->
+                                uiState.activeSessionId?.let { sessionId ->
+                                    viewModel.updateSessionToolsEnabled(sessionId, enabled)
                                 }
                             },
                             onSendMessage = { text, attachments -> viewModel.sendMessage(text, attachments) },

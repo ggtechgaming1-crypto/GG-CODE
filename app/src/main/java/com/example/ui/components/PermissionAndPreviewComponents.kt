@@ -201,6 +201,14 @@ object PermissionHelper {
 
     fun installApk(context: Context, apkFile: File): Result<Unit> = runCatching {
         require(apkFile.exists()) { "APK file not found: ${apkFile.absolutePath}" }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
+            val settingsIntent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:${context.packageName}"),
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(settingsIntent)
+            error("Enable 'Allow from this source' for GG Code, then tap Install & Test again.")
+        }
         val apkUri = FileProvider.getUriForFile(
             context,
             "${context.packageName}.fileprovider",
@@ -216,7 +224,7 @@ object PermissionHelper {
 
     fun findExistingApkInText(text: String): File? {
         if (!text.contains(".apk", ignoreCase = true)) return null
-        val regex = Regex("(/(?:storage/emulated/0|sdcard|data/data/com\\.termux/files/home)/[^\\s\"'`<>|]+\\.apk)", RegexOption.IGNORE_CASE)
+        val regex = Regex("(/(?:storage/emulated/0|sdcard)/[^\\s\"'`<>|]+\\.apk)", RegexOption.IGNORE_CASE)
         val matches = regex.findAll(text).map { it.groupValues[1] }.toList().asReversed()
         for (raw in matches) {
             val normalized = if (raw.startsWith("/sdcard/")) {
@@ -230,6 +238,35 @@ object PermissionHelper {
             }
         }
         return null
+    }
+
+    fun findPreviewableEntryFile(projectPath: String): File? {
+        if (projectPath.isBlank()) return null
+        val root = File(projectPath)
+        if (!root.exists() || !root.isDirectory) return null
+        val candidates = listOf(
+            "index.html",
+            "dist/index.html",
+            "build/index.html",
+            "public/index.html",
+            "web/index.html",
+        )
+        for (rel in candidates) {
+            val f = File(root, rel)
+            if (f.exists() && f.isFile) return f
+        }
+        return root.listFiles()
+            ?.filter { it.isFile && it.extension.lowercase() in setOf("html", "htm") }
+            ?.maxByOrNull { it.lastModified() }
+    }
+
+    fun findLatestApkInProject(projectPath: String): File? {
+        if (projectPath.isBlank()) return null
+        val root = File(projectPath)
+        if (!root.exists() || !root.isDirectory) return null
+        return root.listFiles()
+            ?.filter { it.isFile && it.extension.equals("apk", ignoreCase = true) && it.length() > 10_000L }
+            ?.maxByOrNull { it.lastModified() }
     }
 }
 
@@ -567,11 +604,13 @@ private fun PermissionRowItem(
     }
 }
 
+@Suppress("DEPRECATION")
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun LiveWebPreviewDialog(
-    code: String,
+    code: String = "",
     title: String = "Live App Preview",
+    projectFilePath: String? = null,
     onDismiss: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -704,12 +743,22 @@ fun LiveWebPreviewDialog(
                         shape = if (mobileViewport) RoundedCornerShape(12.dp) else RoundedCornerShape(0.dp),
                         border = if (mobileViewport) BorderStroke(1.dp, scheme.outlineVariant) else null,
                     ) {
+                        val loadTarget: (WebView) -> Unit = { wv ->
+                            if (!projectFilePath.isNullOrBlank() && File(projectFilePath).exists()) {
+                                wv.loadUrl("file://$projectFilePath")
+                            } else {
+                                wv.loadDataWithBaseURL("https://localhost/", wrappedHtml, "text/html", "UTF-8", null)
+                            }
+                        }
                         AndroidView(
                             modifier = Modifier.fillMaxSize(),
                             factory = { ctx ->
                                 WebView(ctx).apply {
                                     settings.javaScriptEnabled = true
                                     settings.domStorageEnabled = true
+                                    settings.allowFileAccess = true
+                                    settings.allowFileAccessFromFileURLs = true
+                                    settings.allowUniversalAccessFromFileURLs = true
                                     settings.cacheMode = WebSettings.LOAD_NO_CACHE
                                     settings.useWideViewPort = true
                                     settings.loadWithOverviewMode = true
@@ -724,14 +773,22 @@ fun LiveWebPreviewDialog(
                                             return true
                                         }
                                     }
-                                    loadDataWithBaseURL("https://localhost/", wrappedHtml, "text/html", "UTF-8", null)
+                                    tag = reloadCounter
+                                    loadTarget(this)
                                 }
                             },
                             update = { webView ->
                                 if (webView.tag != reloadCounter) {
                                     webView.tag = reloadCounter
-                                    webView.loadDataWithBaseURL("https://localhost/", wrappedHtml, "text/html", "UTF-8", null)
+                                    loadTarget(webView)
                                 }
+                            },
+                            onRelease = { webView ->
+                                webView.stopLoading()
+                                webView.loadUrl("about:blank")
+                                webView.clearHistory()
+                                webView.removeAllViews()
+                                webView.destroy()
                             },
                         )
                     }

@@ -471,15 +471,36 @@ object AgentFileTools {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             val perm = "com.termux.permission.RUN_COMMAND"
             if (ContextCompat.checkSelfPermission(ctx, perm) != PackageManager.PERMISSION_GRANTED) {
-                error("Permission 'com.termux.permission.RUN_COMMAND' is not granted. Open Android Settings -> Apps -> GG Code -> Permissions -> Additional permissions and enable 'Run commands in Termux environment'.")
+                error("Permission 'com.termux.permission.RUN_COMMAND' is not granted. Open Settings -> App Permissions to allow Termux Command Bridge.")
             }
         }
 
+        // Safety guard against destructive commands from hallucinating models
+        val dangerousPatterns = listOf(
+            Regex("""\brm\s+-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*\s+(/|/sdcard|/storage/emulated/0|\$HOME|~)(?:\s|$|/\*)"""),
+            Regex("""\brm\s+-[a-zA-Z]*f[a-zA-Z]*r[a-zA-Z]*\s+(/|/sdcard|/storage/emulated/0|\$HOME|~)(?:\s|$|/\*)"""),
+            Regex("""\bmkfs\b"""),
+            Regex("""\bdd\s+if=.*of=/dev/"""),
+            Regex(""":\(\)\s*\{\s*:\|:\s*&\s*\}\s*;:"""),
+        )
+        if (dangerousPatterns.any { it.containsMatchIn(command) }) {
+            error("Safety guard blocked a potentially destructive shell command. Run it manually in Termux if truly intended.")
+        }
+
         val bridgeDir = File("/storage/emulated/0/.ggcode_termux").apply { mkdirs() }
-        val jobId = "${System.currentTimeMillis()}_${(1000..9999).random()}"
+        // Clean up temp files older than 1 hour
+        val nowMs = System.currentTimeMillis()
+        bridgeDir.listFiles()?.forEach { f ->
+            if (nowMs - f.lastModified() > 3_600_000L) {
+                runCatching { f.delete() }
+            }
+        }
+
+        val jobId = "${nowMs}_${(1000..9999).random()}"
         val scriptFile = File(bridgeDir, "cmd_$jobId.sh")
         val outFile = File(bridgeDir, "out_$jobId.log")
         val exitFile = File(bridgeDir, "exit_$jobId.txt")
+        val pidFile = File(bridgeDir, "pid_$jobId.txt")
 
         val resolvedWorkdir = when {
             workdir.isNotBlank() -> workdir.trim()
@@ -493,6 +514,7 @@ object AgentFileTools {
             appendLine("export PREFIX=/data/data/com.termux/files/usr")
             appendLine("export HOME=/data/data/com.termux/files/home")
             appendLine("export PATH=\"/data/data/com.termux/files/usr/bin:/data/data/com.termux/files/usr/bin/applets:\$PATH\"")
+            appendLine("echo \$\$ > '${pidFile.absolutePath}'")
             appendLine("cd '$escapedWorkdir' 2>/dev/null || cd \"\$HOME\"")
             appendLine(": > '${outFile.absolutePath}'")
             appendLine("{")
@@ -502,78 +524,104 @@ object AgentFileTools {
         }
         scriptFile.writeText(wrapperScript, Charsets.UTF_8)
 
-        val intent = Intent("com.termux.RUN_COMMAND").apply {
-            setClassName("com.termux", "com.termux.app.RunCommandService")
-            putExtra("com.termux.RUN_COMMAND_PATH", "/data/data/com.termux/files/usr/bin/bash")
-            putExtra("com.termux.RUN_COMMAND_ARGUMENTS", arrayOf(scriptFile.absolutePath))
-            putExtra("com.termux.RUN_COMMAND_WORKDIR", "/data/data/com.termux/files/home")
-            putExtra("com.termux.RUN_COMMAND_BACKGROUND", true)
-            putExtra("com.termux.RUN_COMMAND_SESSION_ACTION", "0")
-        }
-
-        try {
-            ctx.startService(intent)
-        } catch (e: Exception) {
+        fun launchTermuxScript(path: String) {
+            val intent = Intent("com.termux.RUN_COMMAND").apply {
+                setClassName("com.termux", "com.termux.app.RunCommandService")
+                putExtra("com.termux.RUN_COMMAND_PATH", "/data/data/com.termux/files/usr/bin/bash")
+                putExtra("com.termux.RUN_COMMAND_ARGUMENTS", arrayOf(path))
+                putExtra("com.termux.RUN_COMMAND_WORKDIR", "/data/data/com.termux/files/home")
+                putExtra("com.termux.RUN_COMMAND_BACKGROUND", true)
+                putExtra("com.termux.RUN_COMMAND_SESSION_ACTION", "0")
+            }
             try {
+                ctx.startService(intent)
+            } catch (e: Exception) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     ctx.startForegroundService(intent)
                 } else {
                     throw e
                 }
-            } catch (inner: Exception) {
-                scriptFile.delete()
-                error("Failed to start Termux RunCommandService: ${inner.message}. Make sure Termux is installed and 'allow-external-apps = true' is set in ~/.termux/termux.properties.")
             }
+        }
+
+        try {
+            launchTermuxScript(scriptFile.absolutePath)
+        } catch (e: Exception) {
+            scriptFile.delete()
+            error("Failed to start Termux RunCommandService: ${e.message}. Make sure Termux is installed and 'allow-external-apps = true' is set in ~/.termux/termux.properties.")
         }
 
         val startMs = System.currentTimeMillis()
         val deadlineMs = startMs + (timeoutSec * 1000L)
         var lastSnapshot = ""
+        var wasCancelled = false
 
-        while (System.currentTimeMillis() < deadlineMs) {
-            if (outFile.exists()) {
-                val currentText = runCatching { outFile.readText(Charsets.UTF_8) }.getOrDefault("")
-                if (currentText != lastSnapshot && currentText.isNotBlank()) {
-                    lastSnapshot = currentText
-                    onProgress?.invoke(currentText.takeLast(2500))
+        try {
+            while (System.currentTimeMillis() < deadlineMs) {
+                if (outFile.exists()) {
+                    val currentText = runCatching { outFile.readText(Charsets.UTF_8) }.getOrDefault("")
+                    if (currentText != lastSnapshot && currentText.isNotBlank()) {
+                        lastSnapshot = currentText
+                        onProgress?.invoke(currentText.takeLast(2500))
+                    }
+                }
+                if (exitFile.exists()) {
+                    break
+                }
+                if (!outFile.exists() && !exitFile.exists() && System.currentTimeMillis() - startMs > 10_000L) {
+                    error("Termux did not execute the command within 10s. Open Termux and run: mkdir -p ~/.termux && echo 'allow-external-apps = true' >> ~/.termux/termux.properties && termux-reload-settings")
+                }
+                try {
+                    Thread.sleep(600L)
+                } catch (_: InterruptedException) {
+                    wasCancelled = true
+                    Thread.currentThread().interrupt()
+                    break
                 }
             }
-            if (exitFile.exists()) {
-                break
+
+            val finishedCleanly = exitFile.exists()
+            val finalOutput = if (outFile.exists()) {
+                runCatching { outFile.readText(Charsets.UTF_8) }.getOrDefault("")
+            } else {
+                ""
             }
-            if (!outFile.exists() && !exitFile.exists() && System.currentTimeMillis() - startMs > 10_000L) {
-                scriptFile.delete()
-                error("Termux did not execute the command within 10s. Open Termux and run: mkdir -p ~/.termux && echo 'allow-external-apps = true' >> ~/.termux/termux.properties && termux-reload-settings")
+            val exitCode = if (finishedCleanly) {
+                runCatching { exitFile.readText(Charsets.UTF_8).trim().toInt() }.getOrDefault(-1)
+            } else {
+                -1
             }
-            Thread.sleep(500L)
-        }
 
-        val finishedCleanly = exitFile.exists()
-        val finalOutput = if (outFile.exists()) {
-            runCatching { outFile.readText(Charsets.UTF_8) }.getOrDefault("")
-        } else {
-            ""
-        }
-        val exitCode = if (finishedCleanly) {
-            runCatching { exitFile.readText(Charsets.UTF_8).trim().toInt() }.getOrDefault(-1)
-        } else {
-            -1
-        }
+            val trimmedOutput = if (finalOutput.length > MAX_READ_CHARS) {
+                "... (truncated earlier output)\n" + finalOutput.takeLast(MAX_READ_CHARS)
+            } else {
+                finalOutput
+            }
 
-        scriptFile.delete()
-        outFile.delete()
-        exitFile.delete()
-
-        val trimmedOutput = if (finalOutput.length > MAX_READ_CHARS) {
-            "... (truncated earlier output)\n" + finalOutput.takeLast(MAX_READ_CHARS)
-        } else {
-            finalOutput
-        }
-
-        if (!finishedCleanly && System.currentTimeMillis() >= deadlineMs) {
-            "Timed out after ${timeoutSec}s.\n$trimmedOutput"
-        } else {
-            "Exit code: $exitCode\n${trimmedOutput.ifBlank { "(no output)" }}"
+            when {
+                wasCancelled -> "Cancelled by user.\n$trimmedOutput"
+                !finishedCleanly && System.currentTimeMillis() >= deadlineMs -> "Timed out after ${timeoutSec}s.\n$trimmedOutput"
+                else -> "Exit code: $exitCode\n${trimmedOutput.ifBlank { "(no output)" }}"
+            }
+        } finally {
+            // If command did not finish cleanly (timeout or Stop button), kill its Termux process tree
+            if (!exitFile.exists() && pidFile.exists()) {
+                val pid = runCatching { pidFile.readText(Charsets.UTF_8).trim().toInt() }.getOrNull()
+                if (pid != null && pid > 1) {
+                    runCatching {
+                        val killScript = File(bridgeDir, "kill_$jobId.sh")
+                        killScript.writeText(
+                            "#!/data/data/com.termux/files/usr/bin/bash\npkill -TERM -P $pid 2>/dev/null; kill -TERM $pid 2>/dev/null; sleep 1; pkill -9 -P $pid 2>/dev/null; kill -9 $pid 2>/dev/null; rm -f '${killScript.absolutePath}'\n",
+                            Charsets.UTF_8,
+                        )
+                        launchTermuxScript(killScript.absolutePath)
+                    }
+                }
+            }
+            scriptFile.delete()
+            outFile.delete()
+            exitFile.delete()
+            pidFile.delete()
         }
     }
 
