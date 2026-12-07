@@ -590,6 +590,30 @@ fun ToolCallStatusCard(
                 }
             }
 
+            // Live Termux output preview (always visible when output exists, collapsed shows last 6 lines)
+            if (!expanded && toolCall.name == "run_termux" && toolCall.resultOutput.isNotBlank()) {
+                val previewLines = toolCall.resultOutput
+                    .trimEnd()
+                    .lines()
+                    .takeLast(6)
+                    .joinToString("
+")
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(extended.codeBlockBackground)
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                ) {
+                    Text(
+                        text = previewLines,
+                        style = CodeTextStyle,
+                        color = scheme.onSurfaceVariant,
+                        maxLines = 6,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
             AnimatedVisibility(visible = expanded && toolCall.resultOutput.isNotBlank()) {
                 Column(
                     modifier = Modifier

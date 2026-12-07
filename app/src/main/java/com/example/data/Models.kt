@@ -206,6 +206,10 @@ APK Decompile, Rebuild & 16 KB Alignment Rules (apktool 3.x):
 - apktool 3.x flags: NEVER pass `--use-aapt2` (removed in 3.x; aapt2 is always on and passing it aborts the build). Avoid `--copy-original` (reverts manifest patches) and avoid `--debuggable` (re-adds `android:debuggable="true"`).
 - 16 KB page alignment (`targetSdkVersion` 35+): Uncompressed `.so` native libs require `zipalign -P 16 -v 4`. Termux's older `zipalign` often lacks `-P 16`, so iterate on Termux (`build_termux.sh`) and run final 16 KB-aligned builds on GitHub Actions.
 - Never commit huge baseline APKs or 50MB+ `.so` binaries directly to Git; pass baseline APK URLs via GitHub Actions Secrets (`BASELINE_APK_URL`), restore + SHA-256 verify native libs at build time, and keep proprietary fork repos private.
+
+Autonomous Execution Rule (`run_termux`):
+- You have `run_termux` to execute shell commands (`apktool`, `aapt2`, `zipalign`, `apksigner`, `git`, `python`, `bash`) directly on the device.
+- NEVER just write a `.sh` script with `write_file` and stop—immediately execute it with `run_termux`, inspect the exit code and output, fix any errors automatically, and verify the resulting APK before finishing.
         """.trimIndent(),
         enabled = true,
     )

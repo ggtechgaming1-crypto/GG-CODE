@@ -28,7 +28,7 @@ class StorageManager(private val context: Context) {
     }
 
     private fun migrateBuiltInReaDefaults() {
-        if (prefs.getBoolean(KEY_REA_MIGRATED_V2, false)) return
+        if (prefs.getBoolean(KEY_REA_MIGRATED_V3, false)) return
 
         val currentSkills = runCatching {
             val raw = prefs.getString(KEY_SKILLS, null)
@@ -82,7 +82,7 @@ class StorageManager(private val context: Context) {
         }.getOrElse { DefaultData.defaultPermissionRules() }
         savePermissionRules(currentRules)
 
-        prefs.edit().putBoolean(KEY_REA_MIGRATED_V2, true).apply()
+        prefs.edit().putBoolean(KEY_REA_MIGRATED_V3, true).apply()
     }
 
     // --- Settings ---
@@ -581,6 +581,6 @@ class StorageManager(private val context: Context) {
         private const val KEY_COMMANDS = "ggcode_custom_commands"
         private const val KEY_MCP_SERVERS = "ggcode_mcp_servers"
         private const val KEY_PERMISSION_RULES = "ggcode_permission_rules"
-        private const val KEY_REA_MIGRATED_V2 = "ggcode_rea_migrated_v2"
+        private const val KEY_REA_MIGRATED_V3 = "ggcode_rea_migrated_v3"
     }
 }

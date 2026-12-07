@@ -1,5 +1,11 @@
 package com.example.network
 
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.content.ContextCompat
 import com.example.data.PermissionAction
 import com.example.data.PermissionRule
 import com.google.gson.JsonArray
@@ -22,6 +28,7 @@ object AgentFileTools {
     const val TOOL_GITHUB_ACTIONS_LOGS = "github_actions_logs"
     const val TOOL_FETCH_URL = "fetch_url"
     const val TOOL_INSPECT_ARCHIVE = "inspect_archive"
+    const val TOOL_RUN_TERMUX = "run_termux"
 
     private const val MAX_LIST_ENTRIES = 250
     private const val MAX_READ_CHARS = 28_000
@@ -217,6 +224,36 @@ object AgentFileTools {
                     required = listOf("path"),
                 ),
             )
+            add(
+                buildToolSchema(
+                    name = TOOL_RUN_TERMUX,
+                    description = "Execute a shell command or build script directly in Termux on this Android device (e.g., apktool, aapt2, zipalign, apksigner, git, python, bash) and return the exit code and stdout/stderr output.",
+                    properties = JsonObject().apply {
+                        add(
+                            "command",
+                            JsonObject().apply {
+                                addProperty("type", "string")
+                                addProperty("description", "Bash command or multi-line script to run inside Termux.")
+                            },
+                        )
+                        add(
+                            "workdir",
+                            JsonObject().apply {
+                                addProperty("type", "string")
+                                addProperty("description", "Optional working directory path (defaults to the active project folder or Termux HOME).")
+                            },
+                        )
+                        add(
+                            "timeout_sec",
+                            JsonObject().apply {
+                                addProperty("type", "integer")
+                                addProperty("description", "Optional timeout in seconds (default 180, max 600).")
+                            },
+                        )
+                    },
+                    required = listOf("command"),
+                ),
+            )
         }
     }
 
@@ -261,6 +298,10 @@ object AgentFileTools {
             TOOL_GITHUB_ACTIONS_LOGS -> repo to "Read GitHub Actions logs for $repo"
             TOOL_FETCH_URL -> url to "Fetch URL: $url"
             TOOL_INSPECT_ARCHIVE -> path to "Inspect archive: $path"
+            TOOL_RUN_TERMUX -> {
+                val cmd = args.get("command")?.takeIf { !it.isJsonNull }?.asString?.trim().orEmpty()
+                cmd.lines().firstOrNull().orEmpty().take(70) to "Termux: $cmd"
+            }
             else -> path to argumentsJson
         }
     }
@@ -291,7 +332,8 @@ object AgentFileTools {
                 TOOL_GITHUB_READ,
                 TOOL_GITHUB_ACTIONS_LOGS,
                 TOOL_FETCH_URL,
-                TOOL_INSPECT_ARCHIVE -> PermissionAction.ALLOW
+                TOOL_INSPECT_ARCHIVE,
+                TOOL_RUN_TERMUX -> PermissionAction.ALLOW
                 else -> PermissionAction.ASK
             }
         }
@@ -349,6 +391,8 @@ object AgentFileTools {
         projectRoot: String,
         toolName: String,
         argumentsJson: String,
+        context: Context? = null,
+        onProgress: ((String) -> Unit)? = null,
     ): Result<String> = runCatching {
         val args = runCatching {
             JsonParser.parseString(argumentsJson).asJsonObject
@@ -397,7 +441,140 @@ object AgentFileTools {
                 val entryPath = args.get("entry_path")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
                 inspectArchive(projectRoot, path, entryPath).getOrThrow()
             }
+            TOOL_RUN_TERMUX -> {
+                val command = args.get("command")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
+                require(command.isNotBlank()) { "Missing required 'command' argument for run_termux." }
+                val workdir = args.get("workdir")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
+                val timeoutSec = args.get("timeout_sec")?.takeIf { !it.isJsonNull }?.asInt ?: 180
+                runTermuxCommand(
+                    context = context,
+                    projectRoot = projectRoot,
+                    command = command,
+                    workdir = workdir,
+                    timeoutSec = timeoutSec.coerceIn(10, 600),
+                    onProgress = onProgress,
+                ).getOrThrow()
+            }
             else -> error("Unknown tool: $toolName")
+        }
+    }
+
+    fun runTermuxCommand(
+        context: Context?,
+        projectRoot: String,
+        command: String,
+        workdir: String = "",
+        timeoutSec: Int = 180,
+        onProgress: ((String) -> Unit)? = null,
+    ): Result<String> = runCatching {
+        val ctx = context ?: error("Android Context unavailable for run_termux.")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            val perm = "com.termux.permission.RUN_COMMAND"
+            if (ContextCompat.checkSelfPermission(ctx, perm) != PackageManager.PERMISSION_GRANTED) {
+                error("Permission 'com.termux.permission.RUN_COMMAND' is not granted. Open Android Settings -> Apps -> GG Code -> Permissions -> Additional permissions and enable 'Run commands in Termux environment'.")
+            }
+        }
+
+        val bridgeDir = File("/storage/emulated/0/.ggcode_termux").apply { mkdirs() }
+        val jobId = "${System.currentTimeMillis()}_${(1000..9999).random()}"
+        val scriptFile = File(bridgeDir, "cmd_$jobId.sh")
+        val outFile = File(bridgeDir, "out_$jobId.log")
+        val exitFile = File(bridgeDir, "exit_$jobId.txt")
+
+        val resolvedWorkdir = when {
+            workdir.isNotBlank() -> workdir.trim()
+            projectRoot.isNotBlank() && File(projectRoot).exists() -> projectRoot
+            else -> "/data/data/com.termux/files/home"
+        }
+
+        val escapedWorkdir = resolvedWorkdir.replace("'", "'\''")
+        val wrapperScript = buildString {
+            appendLine("#!/data/data/com.termux/files/usr/bin/bash")
+            appendLine("export PREFIX=/data/data/com.termux/files/usr")
+            appendLine("export HOME=/data/data/com.termux/files/home")
+            appendLine("export PATH="/data/data/com.termux/files/usr/bin:/data/data/com.termux/files/usr/bin/applets:\$PATH"")
+            appendLine("cd '$escapedWorkdir' 2>/dev/null || cd "\$HOME"")
+            appendLine("{")
+            appendLine(command)
+            appendLine("} > '${outFile.absolutePath}' 2>&1")
+            appendLine("echo \$? > '${exitFile.absolutePath}'")
+        }
+        scriptFile.writeText(wrapperScript, Charsets.UTF_8)
+
+        val intent = Intent("com.termux.RUN_COMMAND").apply {
+            setClassName("com.termux", "com.termux.app.RunCommandService")
+            putExtra("com.termux.RUN_COMMAND_PATH", "/data/data/com.termux/files/usr/bin/bash")
+            putExtra("com.termux.RUN_COMMAND_ARGUMENTS", arrayOf(scriptFile.absolutePath))
+            putExtra("com.termux.RUN_COMMAND_WORKDIR", "/data/data/com.termux/files/home")
+            putExtra("com.termux.RUN_COMMAND_BACKGROUND", true)
+            putExtra("com.termux.RUN_COMMAND_SESSION_ACTION", "0")
+        }
+
+        try {
+            ctx.startService(intent)
+        } catch (e: Exception) {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    ctx.startForegroundService(intent)
+                } else {
+                    throw e
+                }
+            } catch (inner: Exception) {
+                scriptFile.delete()
+                error("Failed to start Termux RunCommandService: ${inner.message}. Make sure Termux is installed and 'allow-external-apps = true' is set in ~/.termux/termux.properties.")
+            }
+        }
+
+        val startMs = System.currentTimeMillis()
+        val deadlineMs = startMs + (timeoutSec * 1000L)
+        var lastSnapshot = ""
+
+        while (System.currentTimeMillis() < deadlineMs) {
+            if (outFile.exists()) {
+                val currentText = runCatching { outFile.readText(Charsets.UTF_8) }.getOrDefault("")
+                if (currentText != lastSnapshot && currentText.isNotBlank()) {
+                    lastSnapshot = currentText
+                    onProgress?.invoke(currentText.takeLast(6000))
+                }
+            }
+            if (exitFile.exists()) {
+                break
+            }
+            if (!outFile.exists() && !exitFile.exists() && System.currentTimeMillis() - startMs > 8000L) {
+                scriptFile.delete()
+                error("Termux did not execute the command within 8s. Open Termux and run: mkdir -p ~/.termux && echo 'allow-external-apps = true' >> ~/.termux/termux.properties && termux-reload-settings")
+            }
+            Thread.sleep(450L)
+        }
+
+        val finalOutput = if (outFile.exists()) {
+            runCatching { outFile.readText(Charsets.UTF_8) }.getOrDefault("")
+        } else {
+            ""
+        }
+        val exitCode = if (exitFile.exists()) {
+            runCatching { exitFile.readText(Charsets.UTF_8).trim().toInt() }.getOrDefault(-1)
+        } else {
+            -1
+        }
+
+        scriptFile.delete()
+        outFile.delete()
+        exitFile.delete()
+
+        val trimmedOutput = if (finalOutput.length > MAX_READ_CHARS) {
+            "... (truncated earlier output)
+" + finalOutput.takeLast(MAX_READ_CHARS)
+        } else {
+            finalOutput
+        }
+
+        if (!exitFile.exists() && exitCode == -1 && System.currentTimeMillis() >= deadlineMs) {
+            "Timed out after ${timeoutSec}s.
+$trimmedOutput"
+        } else {
+            "Exit code: $exitCode
+${trimmedOutput.ifBlank { "(no output)" }}"
         }
     }
 

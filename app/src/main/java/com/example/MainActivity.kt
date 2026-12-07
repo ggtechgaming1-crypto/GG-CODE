@@ -2,7 +2,12 @@ package com.example
 
 import androidx.compose.runtime.collectAsState
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -71,6 +76,24 @@ fun GGCodeApp(
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route
     var activeModelPath by remember { mutableStateOf("") }
+
+    val termuxPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+        onResult = { },
+    )
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            val perm = "com.termux.permission.RUN_COMMAND"
+            val termuxInstalled = runCatching {
+                context.packageManager.getPackageInfo("com.termux", 0)
+            }.isSuccess
+            if (termuxInstalled &&
+                ContextCompat.checkSelfPermission(context, perm) != PackageManager.PERMISSION_GRANTED
+            ) {
+                termuxPermLauncher.launch(perm)
+            }
+        }
+    }
 
     LaunchedEffect(uiState.snackbarMessage) {
         val message = uiState.snackbarMessage

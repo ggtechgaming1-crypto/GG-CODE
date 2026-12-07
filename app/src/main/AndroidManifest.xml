@@ -2,6 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="com.termux.permission.RUN_COMMAND" />
 
     <!-- Network access for online OpenAI-compatible APIs and localhost 127.0.0.1:8080 -->
     <uses-permission android:name="android.permission.INTERNET" />
@@ -68,6 +69,7 @@
     </application>
 
     <queries>
+        <package android:name="com.termux" />
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />
         </intent>

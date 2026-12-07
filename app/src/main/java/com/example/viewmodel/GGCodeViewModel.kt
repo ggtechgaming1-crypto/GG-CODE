@@ -408,6 +408,7 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
                     if (receivedToolCalls.isEmpty()) break
 
                     val processedCalls = mutableListOf<AgentToolCall>()
+                    var repeatedCallCount = 0
                     for (toolCall in receivedToolCalls) {
                         val latestState = _uiState.value
                         val latestSession = latestState.sessions.firstOrNull { it.id == sessionId } ?: break
@@ -438,23 +439,72 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
                                 },
                             )
                         } else {
-                            val execResult = withContext(Dispatchers.IO) {
-                                AgentFileTools.executeTool(
-                                    projectRoot = latestSession.projectPath,
-                                    toolName = toolCall.name,
-                                    argumentsJson = toolCall.argumentsJson,
-                                )
-                            }
-                            if (execResult.isSuccess) {
-                                toolCall.copy(
-                                    status = ToolCallStatus.EXECUTED,
-                                    resultOutput = execResult.getOrDefault("Done."),
-                                )
-                            } else {
+                            val prevSignatures = latestSession.messages
+                                .filter { it.role == MessageRole.ASSISTANT }
+                                .takeLast(6)
+                                .flatMap { it.toolCalls }
+                                .map { "${it.name}::${it.argumentsJson.trim()}" }
+                                .toSet()
+                            val currentSig = "${toolCall.name}::${toolCall.argumentsJson.trim()}"
+
+                            if (currentSig in prevSignatures) {
+                                repeatedCallCount++
                                 toolCall.copy(
                                     status = ToolCallStatus.FAILED,
-                                    resultOutput = "Tool error: ${execResult.exceptionOrNull()?.message}",
+                                    resultOutput = "Loop guard: You already ran this exact ${toolCall.name} call with identical arguments. Do NOT repeat it—use run_termux to execute/verify or finish your response.",
                                 )
+                            } else {
+                                updateMessage(sessionId, assistantId) { msg ->
+                                    msg.copy(
+                                        toolCalls = msg.toolCalls.map { existing ->
+                                            if (existing.id == toolCall.id) {
+                                                existing.copy(status = ToolCallStatus.APPROVED)
+                                            } else {
+                                                existing
+                                            }
+                                        },
+                                    )
+                                }
+
+                                val execResult = withContext(Dispatchers.IO) {
+                                    AgentFileTools.executeTool(
+                                        projectRoot = latestSession.projectPath,
+                                        toolName = toolCall.name,
+                                        argumentsJson = toolCall.argumentsJson,
+                                        context = getApplication<Application>(),
+                                        onProgress = { liveOut ->
+                                            updateMessage(sessionId, assistantId) { msg ->
+                                                msg.copy(
+                                                    toolCalls = msg.toolCalls.map { existing ->
+                                                        if (existing.id == toolCall.id) {
+                                                            existing.copy(
+                                                                status = ToolCallStatus.APPROVED,
+                                                                resultOutput = liveOut,
+                                                            )
+                                                        } else {
+                                                            existing
+                                                        }
+                                                    },
+                                                )
+                                            }
+                                        },
+                                    )
+                                }
+                                if (execResult.isSuccess) {
+                                    val outText = execResult.getOrDefault("Done.")
+                                    val nonZeroExit = toolCall.name == AgentFileTools.TOOL_RUN_TERMUX &&
+                                        outText.startsWith("Exit code:") &&
+                                        !outText.startsWith("Exit code: 0")
+                                    toolCall.copy(
+                                        status = if (nonZeroExit) ToolCallStatus.FAILED else ToolCallStatus.EXECUTED,
+                                        resultOutput = outText,
+                                    )
+                                } else {
+                                    toolCall.copy(
+                                        status = ToolCallStatus.FAILED,
+                                        resultOutput = "Tool error: ${execResult.exceptionOrNull()?.message}",
+                                    )
+                                }
                             }
                         }
 
