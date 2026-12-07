@@ -46,7 +46,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import android.widget.Toast
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -446,6 +451,41 @@ fun CodeBlockCard(
                         }
                     }
 
+                    val isWebPreviewable = remember(language, code) {
+                        val lang = language.trim().lowercase()
+                        lang in setOf("html", "htm", "svg") ||
+                            code.contains("<html", ignoreCase = true) ||
+                            code.contains("<!doctype html", ignoreCase = true)
+                    }
+                    var showLivePreview by remember { mutableStateOf(false) }
+
+                    if (isWebPreviewable) {
+                        TextButton(
+                            onClick = { showLivePreview = true },
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.PlayArrow,
+                                contentDescription = "Live Preview",
+                                tint = scheme.primary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "Preview",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = scheme.primary,
+                            )
+                        }
+                    }
+
+                    if (showLivePreview) {
+                        LiveWebPreviewDialog(
+                            code = code,
+                            title = detectedPath ?: "Live App Preview",
+                            onDismiss = { showLivePreview = false },
+                        )
+                    }
+
                     TextButton(
                         onClick = {
                             clipboard.setText(AnnotatedString(code))
@@ -590,14 +630,22 @@ fun ToolCallStatusCard(
                 }
             }
 
-            // Live Termux output preview (always visible when output exists, collapsed shows last 6 lines)
+            val cardContext = LocalContext.current
+            val detectedApkFile = remember(toolCall.resultOutput, toolCall.targetPath) {
+                PermissionHelper.findExistingApkInText(
+                    "${toolCall.targetPath}\n${toolCall.resultOutput}",
+                )
+            }
+
+            // Live Termux output preview (memoized for zero UI lag)
             if (!expanded && toolCall.name == "run_termux" && toolCall.resultOutput.isNotBlank()) {
-                val previewLines = toolCall.resultOutput
-                    .trimEnd()
-                    .lines()
-                    .takeLast(6)
-                    .joinToString("
-")
+                val previewLines = remember(toolCall.resultOutput) {
+                    toolCall.resultOutput
+                        .trimEnd()
+                        .lines()
+                        .takeLast(6)
+                        .joinToString("\n")
+                }
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -611,6 +659,47 @@ fun ToolCallStatusCard(
                         maxLines = 6,
                         overflow = TextOverflow.Ellipsis,
                     )
+                }
+            }
+
+            if (detectedApkFile != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(scheme.surfaceContainerHigh)
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "APK Ready: ${detectedApkFile.name}",
+                        style = CodeLabelStyle,
+                        color = extended.liveStatus,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    FilledTonalButton(
+                        onClick = {
+                            PermissionHelper.installApk(cardContext, detectedApkFile).onFailure { err ->
+                                Toast.makeText(
+                                    cardContext,
+                                    "Install failed: ${err.message}",
+                                    Toast.LENGTH_LONG,
+                                ).show()
+                            }
+                        },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.height(30.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.PlayArrow,
+                            contentDescription = "Install APK",
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Install & Test", style = MaterialTheme.typography.labelSmall)
+                    }
                 }
             }
 

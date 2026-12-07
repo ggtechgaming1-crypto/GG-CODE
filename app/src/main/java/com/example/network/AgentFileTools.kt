@@ -487,13 +487,13 @@ object AgentFileTools {
             else -> "/data/data/com.termux/files/home"
         }
 
-        val escapedWorkdir = resolvedWorkdir.replace("'", "'\''")
+        val escapedWorkdir = resolvedWorkdir.replace("'", "'\\''")
         val wrapperScript = buildString {
             appendLine("#!/data/data/com.termux/files/usr/bin/bash")
             appendLine("export PREFIX=/data/data/com.termux/files/usr")
             appendLine("export HOME=/data/data/com.termux/files/home")
-            appendLine("export PATH="/data/data/com.termux/files/usr/bin:/data/data/com.termux/files/usr/bin/applets:\$PATH"")
-            appendLine("cd '$escapedWorkdir' 2>/dev/null || cd "\$HOME"")
+            appendLine("export PATH=\"/data/data/com.termux/files/usr/bin:/data/data/com.termux/files/usr/bin/applets:\$PATH\"")
+            appendLine("cd '$escapedWorkdir' 2>/dev/null || cd \"\$HOME\"")
             appendLine(": > '${outFile.absolutePath}'")
             appendLine("{")
             appendLine(command)
@@ -535,25 +535,26 @@ object AgentFileTools {
                 val currentText = runCatching { outFile.readText(Charsets.UTF_8) }.getOrDefault("")
                 if (currentText != lastSnapshot && currentText.isNotBlank()) {
                     lastSnapshot = currentText
-                    onProgress?.invoke(currentText.takeLast(6000))
+                    onProgress?.invoke(currentText.takeLast(2500))
                 }
             }
             if (exitFile.exists()) {
                 break
             }
-            if (!outFile.exists() && !exitFile.exists() && System.currentTimeMillis() - startMs > 8000L) {
+            if (!outFile.exists() && !exitFile.exists() && System.currentTimeMillis() - startMs > 10_000L) {
                 scriptFile.delete()
-                error("Termux did not execute the command within 8s. Open Termux and run: mkdir -p ~/.termux && echo 'allow-external-apps = true' >> ~/.termux/termux.properties && termux-reload-settings")
+                error("Termux did not execute the command within 10s. Open Termux and run: mkdir -p ~/.termux && echo 'allow-external-apps = true' >> ~/.termux/termux.properties && termux-reload-settings")
             }
-            Thread.sleep(450L)
+            Thread.sleep(500L)
         }
 
+        val finishedCleanly = exitFile.exists()
         val finalOutput = if (outFile.exists()) {
             runCatching { outFile.readText(Charsets.UTF_8) }.getOrDefault("")
         } else {
             ""
         }
-        val exitCode = if (exitFile.exists()) {
+        val exitCode = if (finishedCleanly) {
             runCatching { exitFile.readText(Charsets.UTF_8).trim().toInt() }.getOrDefault(-1)
         } else {
             -1
@@ -564,18 +565,15 @@ object AgentFileTools {
         exitFile.delete()
 
         val trimmedOutput = if (finalOutput.length > MAX_READ_CHARS) {
-            "... (truncated earlier output)
-" + finalOutput.takeLast(MAX_READ_CHARS)
+            "... (truncated earlier output)\n" + finalOutput.takeLast(MAX_READ_CHARS)
         } else {
             finalOutput
         }
 
-        if (!exitFile.exists() && exitCode == -1 && System.currentTimeMillis() >= deadlineMs) {
-            "Timed out after ${timeoutSec}s.
-$trimmedOutput"
+        if (!finishedCleanly && System.currentTimeMillis() >= deadlineMs) {
+            "Timed out after ${timeoutSec}s.\n$trimmedOutput"
         } else {
-            "Exit code: $exitCode
-${trimmedOutput.ifBlank { "(no output)" }}"
+            "Exit code: $exitCode\n${trimmedOutput.ifBlank { "(no output)" }}"
         }
     }
 
