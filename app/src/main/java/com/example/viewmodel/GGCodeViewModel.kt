@@ -440,7 +440,7 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
                             )
                         } else {
                             val prevSignatures = latestSession.messages
-                                .filter { it.role == MessageRole.ASSISTANT }
+                                .filter { it.role == MessageRole.ASSISTANT && it.id != assistantId }
                                 .takeLast(6)
                                 .flatMap { it.toolCalls }
                                 .map { "${it.name}::${it.argumentsJson.trim()}" }
