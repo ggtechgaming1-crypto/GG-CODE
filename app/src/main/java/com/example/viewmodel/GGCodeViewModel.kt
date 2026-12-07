@@ -473,13 +473,14 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
                                         argumentsJson = toolCall.argumentsJson,
                                         context = getApplication<Application>(),
                                         onProgress = { liveOut ->
+                                            val compactOut = liveOut.takeLast(2500)
                                             updateMessage(sessionId, assistantId) { msg ->
                                                 msg.copy(
                                                     toolCalls = msg.toolCalls.map { existing ->
                                                         if (existing.id == toolCall.id) {
                                                             existing.copy(
                                                                 status = ToolCallStatus.APPROVED,
-                                                                resultOutput = liveOut,
+                                                                resultOutput = compactOut,
                                                             )
                                                         } else {
                                                             existing

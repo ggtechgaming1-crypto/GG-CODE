@@ -89,6 +89,7 @@ import com.example.data.PermissionRule
 import com.example.data.Skill
 import com.example.service.LlmServerStatus
 import com.example.service.LocalLlmState
+import com.example.ui.components.AppPermissionsSectionCard
 import com.example.ui.components.CommandEditorDialog
 import com.example.ui.components.McpServerEditorDialog
 import com.example.ui.components.PermissionRuleEditorDialog
@@ -218,6 +219,11 @@ fun SettingsScreen(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
+                // 0. APP PERMISSIONS & SYSTEM ACCESS
+                item(key = "section_app_permissions") {
+                    AppPermissionsSectionCard()
+                }
+
                 // 1. INBUILT OFFLINE AI ENGINE
                 item(key = "section_offline_engine") {
                     SettingsSectionCard(

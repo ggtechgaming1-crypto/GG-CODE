@@ -494,6 +494,7 @@ object AgentFileTools {
             appendLine("export HOME=/data/data/com.termux/files/home")
             appendLine("export PATH="/data/data/com.termux/files/usr/bin:/data/data/com.termux/files/usr/bin/applets:\$PATH"")
             appendLine("cd '$escapedWorkdir' 2>/dev/null || cd "\$HOME"")
+            appendLine(": > '${outFile.absolutePath}'")
             appendLine("{")
             appendLine(command)
             appendLine("} > '${outFile.absolutePath}' 2>&1")

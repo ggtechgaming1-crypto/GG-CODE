@@ -42,6 +42,8 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.example.ui.components.FirstLaunchPermissionsScreen
+import com.example.ui.components.PermissionHelper
 import com.example.ui.screens.ChatScreen
 import com.example.ui.screens.ModelsScreen
 import com.example.ui.screens.SessionsScreen
@@ -103,10 +105,19 @@ fun GGCodeApp(
         }
     }
 
+    var showPermissionSetup by remember {
+        mutableStateOf(PermissionHelper.shouldShowInitialSetup(context))
+    }
+
     GGCodeTheme(
         themeMode = uiState.settings.themeMode,
         dynamicColor = uiState.settings.dynamicColor,
     ) {
+        if (showPermissionSetup) {
+            FirstLaunchPermissionsScreen(
+                onContinue = { showPermissionSetup = false },
+            )
+        } else {
         Scaffold(
             modifier = Modifier.fillMaxSize(),
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -318,5 +329,6 @@ fun GGCodeApp(
                 }
             }
         }
-    }
+            }
+}
 }
