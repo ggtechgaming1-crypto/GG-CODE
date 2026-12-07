@@ -477,8 +477,8 @@ object AgentFileTools {
 
         // Safety guard against destructive commands from hallucinating models
         val dangerousPatterns = listOf(
-            Regex("""\brm\s+-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*\s+(/|/sdcard|/storage/emulated/0|\$HOME|~)(?:\s|$|/\*)"""),
-            Regex("""\brm\s+-[a-zA-Z]*f[a-zA-Z]*r[a-zA-Z]*\s+(/|/sdcard|/storage/emulated/0|\$HOME|~)(?:\s|$|/\*)"""),
+            Regex("""\brm\s+-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*\s+(/|/sdcard|/storage/emulated/0|\${'$'}HOME|~)(?:\s|$|/\*)"""),
+            Regex("""\brm\s+-[a-zA-Z]*f[a-zA-Z]*r[a-zA-Z]*\s+(/|/sdcard|/storage/emulated/0|\${'$'}HOME|~)(?:\s|$|/\*)"""),
             Regex("""\bmkfs\b"""),
             Regex("""\bdd\s+if=.*of=/dev/"""),
             Regex(""":\(\)\s*\{\s*:\|:\s*&\s*\}\s*;:"""),

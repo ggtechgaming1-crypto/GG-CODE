@@ -677,7 +677,8 @@ fun ToolCallStatusCard(
                 }
             }
 
-            if (detectedApkFile != null) {
+            val apkFile = detectedApkFile
+            if (apkFile != null) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -687,7 +688,7 @@ fun ToolCallStatusCard(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "APK Ready: ${detectedApkFile.name}",
+                        text = "APK Ready: ${apkFile.name}",
                         style = CodeLabelStyle,
                         color = extended.liveStatus,
                         maxLines = 1,
@@ -696,7 +697,7 @@ fun ToolCallStatusCard(
                     )
                     FilledTonalButton(
                         onClick = {
-                            PermissionHelper.installApk(cardContext, detectedApkFile).onFailure { err ->
+                            PermissionHelper.installApk(cardContext, apkFile).onFailure { err ->
                                 Toast.makeText(
                                     cardContext,
                                     "Install failed: ${err.message}",
