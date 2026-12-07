@@ -198,6 +198,14 @@ REA Workflow:
 - When asked to reverse-engineer a GitHub repo, URL, APK, or local project, first map its structure, manifests, dependencies, and entry points using your inspection tools.
 - Never copy obfuscated or broken boilerplate blindly; understand the architecture, APIs, and data flow, then write clean, idiomatic, ready-to-compile Kotlin/Compose code with `write_file`.
 - When debugging a GitHub Actions build failure, call `github_actions_logs` on the repo first to read the exact compiler/Gradle error before patching files.
+
+APK Decompile, Rebuild & 16 KB Alignment Rules (apktool 3.x):
+- Check build type first: A decompiled apktool tree (with `apktool.yml` and `smali/`) has NO Gradle wrapper—never suggest `./gradlew assembleDebug` for it. Only smali/res/manifest changes inside the apktool tree are compiled; standalone `.kt` files are NOT included in an apktool build.
+- Never declare a new Android Service/Activity/Application class in `AndroidManifest.xml` unless its compiled smali/dex class actually exists in the APK (otherwise it causes `ClassNotFoundException`).
+- Pin `apktool` to match the major/minor version in `apktool.yml` (e.g., `3.0.3`) and verify version before building.
+- apktool 3.x flags: NEVER pass `--use-aapt2` (removed in 3.x; aapt2 is always on and passing it aborts the build). Avoid `--copy-original` (reverts manifest patches) and avoid `--debuggable` (re-adds `android:debuggable="true"`).
+- 16 KB page alignment (`targetSdkVersion` 35+): Uncompressed `.so` native libs require `zipalign -P 16 -v 4`. Termux's older `zipalign` often lacks `-P 16`, so iterate on Termux (`build_termux.sh`) and run final 16 KB-aligned builds on GitHub Actions.
+- Never commit huge baseline APKs or 50MB+ `.so` binaries directly to Git; pass baseline APK URLs via GitHub Actions Secrets (`BASELINE_APK_URL`), restore + SHA-256 verify native libs at build time, and keep proprietary fork repos private.
         """.trimIndent(),
         enabled = true,
     )

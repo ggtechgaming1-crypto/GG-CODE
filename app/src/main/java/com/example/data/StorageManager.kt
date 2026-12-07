@@ -28,7 +28,7 @@ class StorageManager(private val context: Context) {
     }
 
     private fun migrateBuiltInReaDefaults() {
-        if (prefs.getBoolean(KEY_REA_MIGRATED_V1, false)) return
+        if (prefs.getBoolean(KEY_REA_MIGRATED_V2, false)) return
 
         val currentSkills = runCatching {
             val raw = prefs.getString(KEY_SKILLS, null)
@@ -37,7 +37,10 @@ class StorageManager(private val context: Context) {
             } else {
                 val type = object : TypeToken<List<Skill>>() {}.type
                 val list = gson.fromJson<List<Skill>>(raw, type).orEmpty().filterNotNull().toMutableList()
-                if (list.none { it.id == DefaultData.REA_SKILL_ID }) {
+                val reaIdx = list.indexOfFirst { it.id == DefaultData.REA_SKILL_ID }
+                if (reaIdx >= 0) {
+                    list[reaIdx] = DefaultData.reaSkill().copy(enabled = list[reaIdx].enabled)
+                } else {
                     list.add(0, DefaultData.reaSkill())
                 }
                 list
@@ -79,7 +82,7 @@ class StorageManager(private val context: Context) {
         }.getOrElse { DefaultData.defaultPermissionRules() }
         savePermissionRules(currentRules)
 
-        prefs.edit().putBoolean(KEY_REA_MIGRATED_V1, true).apply()
+        prefs.edit().putBoolean(KEY_REA_MIGRATED_V2, true).apply()
     }
 
     // --- Settings ---
@@ -578,6 +581,6 @@ class StorageManager(private val context: Context) {
         private const val KEY_COMMANDS = "ggcode_custom_commands"
         private const val KEY_MCP_SERVERS = "ggcode_mcp_servers"
         private const val KEY_PERMISSION_RULES = "ggcode_permission_rules"
-        private const val KEY_REA_MIGRATED_V1 = "ggcode_rea_migrated_v1"
+        private const val KEY_REA_MIGRATED_V2 = "ggcode_rea_migrated_v2"
     }
 }
