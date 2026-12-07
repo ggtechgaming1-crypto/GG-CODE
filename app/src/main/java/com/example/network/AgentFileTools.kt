@@ -29,6 +29,7 @@ object AgentFileTools {
     const val TOOL_FETCH_URL = "fetch_url"
     const val TOOL_INSPECT_ARCHIVE = "inspect_archive"
     const val TOOL_RUN_TERMUX = "run_termux"
+    const val TOOL_PATCH_FILE = "patch_file"
 
     private const val MAX_LIST_ENTRIES = 250
     private const val MAX_READ_CHARS = 28_000
@@ -254,6 +255,43 @@ object AgentFileTools {
                     required = listOf("command"),
                 ),
             )
+            add(
+                buildToolSchema(
+                    name = TOOL_PATCH_FILE,
+                    description = "Edit an existing file in the active workspace by replacing an exact text snippet with new text. Faster and safer than rewriting the whole file with write_file.",
+                    properties = JsonObject().apply {
+                        add(
+                            "path",
+                            JsonObject().apply {
+                                addProperty("type", "string")
+                                addProperty("description", "Relative file path inside the active workspace.")
+                            },
+                        )
+                        add(
+                            "old_text",
+                            JsonObject().apply {
+                                addProperty("type", "string")
+                                addProperty("description", "Exact existing text block to replace (copied from read_file).")
+                            },
+                        )
+                        add(
+                            "new_text",
+                            JsonObject().apply {
+                                addProperty("type", "string")
+                                addProperty("description", "Replacement text block.")
+                            },
+                        )
+                        add(
+                            "replace_all",
+                            JsonObject().apply {
+                                addProperty("type", "boolean")
+                                addProperty("description", "Optional: set true to replace all occurrences (default false).")
+                            },
+                        )
+                    },
+                    required = listOf("path", "old_text", "new_text"),
+                ),
+            )
         }
     }
 
@@ -298,9 +336,16 @@ object AgentFileTools {
             TOOL_GITHUB_ACTIONS_LOGS -> repo to "Read GitHub Actions logs for $repo"
             TOOL_FETCH_URL -> url to "Fetch URL: $url"
             TOOL_INSPECT_ARCHIVE -> path to "Inspect archive: $path"
+            TOOL_PATCH_FILE -> {
+                val oldText = args.get("old_text")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
+                val newText = args.get("new_text")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
+                path to "Patch $path\n--- OLD ---\n${oldText.take(300)}\n+++ NEW +++\n${newText.take(300)}"
+            }
             TOOL_RUN_TERMUX -> {
                 val cmd = args.get("command")?.takeIf { !it.isJsonNull }?.asString?.trim().orEmpty()
-                cmd.lines().firstOrNull().orEmpty().take(70) to "Termux: $cmd"
+                val firstLine = cmd.lines().firstOrNull().orEmpty().take(65)
+                val prefix = if (containsRiskyShellCommand(cmd)) "[DANGER] " else ""
+                (prefix + firstLine) to "Termux:\n$cmd"
             }
             else -> path to argumentsJson
         }
@@ -312,9 +357,13 @@ object AgentFileTools {
         autoApproveAll: Boolean,
         rules: List<PermissionRule>,
     ): PermissionAction {
-        if (autoApproveAll) return PermissionAction.ALLOW
-
         val normalizedTool = toolName.trim().lowercase(Locale.US)
+        if (normalizedTool == TOOL_RUN_TERMUX &&
+            (targetPath.startsWith("[DANGER]") || containsRiskyShellCommand(targetPath))
+        ) {
+            return PermissionAction.ASK
+        }
+        if (autoApproveAll) return PermissionAction.ALLOW
         val normalizedPath = targetPath.trim().replace('\\', '/').trimStart('/')
 
         val matchingRules = rules
@@ -332,8 +381,8 @@ object AgentFileTools {
                 TOOL_GITHUB_READ,
                 TOOL_GITHUB_ACTIONS_LOGS,
                 TOOL_FETCH_URL,
-                TOOL_INSPECT_ARCHIVE,
-                TOOL_RUN_TERMUX -> PermissionAction.ALLOW
+                TOOL_INSPECT_ARCHIVE -> PermissionAction.ALLOW
+                TOOL_RUN_TERMUX -> PermissionAction.ASK
                 else -> PermissionAction.ASK
             }
         }
@@ -459,6 +508,154 @@ object AgentFileTools {
         }
     }
 
+    fun patchFile(
+        projectRoot: String,
+        relativePath: String,
+        oldText: String,
+        newText: String,
+        replaceAll: Boolean = false,
+    ): Result<String> = runCatching {
+        require(projectRoot.isNotBlank()) { "No project workspace folder is set." }
+        require(relativePath.isNotBlank()) { "Missing required 'path' for patch_file." }
+        require(oldText.isNotEmpty()) { "Missing required 'old_text' for patch_file." }
+
+        val rootDir = File(projectRoot).canonicalFile
+        val cleanedRel = relativePath.trim().replace('\\', '/').trimStart('/')
+        val target = File(rootDir, cleanedRel).canonicalFile
+        require(target.path == rootDir.path || target.path.startsWith(rootDir.path + File.separator)) {
+            "Security block: patch_file cannot modify files outside the active workspace."
+        }
+        require(target.exists() && target.isFile) { "File not found: $relativePath" }
+
+        val content = target.readText(Charsets.UTF_8)
+        var count = 0
+        var searchFrom = 0
+        while (true) {
+            val foundAt = content.indexOf(oldText, searchFrom)
+            if (foundAt < 0) break
+            count++
+            searchFrom = foundAt + oldText.length
+        }
+        require(count > 0) {
+            "old_text was not found in $relativePath. Call read_file first to copy the exact existing lines."
+        }
+        require(replaceAll || count == 1) {
+            "old_text matched $count times in $relativePath. Include more surrounding context lines or set replace_all=true."
+        }
+
+        val updated = if (replaceAll) {
+            content.replace(oldText, newText)
+        } else {
+            content.replaceFirst(oldText, newText)
+        }
+        target.writeText(updated, Charsets.UTF_8)
+        "Patched $relativePath successfully ($count replacement(s), ${updated.length} chars)."
+    }
+
+    private fun containsRiskyShellCommand(command: String): Boolean {
+        val riskyRegex = Regex(
+            "(?i)(?:\\b(?:rm|rmdir|unlink|shred|mv|chmod|chown|truncate|dd|pm|am|adb|su|sudo|tsu|magisk|pkg|apt|apt-get|dpkg)\\b|-delete\\b|shutil\\.rmtree|os\\.remove|os\\.unlink|\\.unlink\\()",
+        )
+        return riskyRegex.containsMatchIn(command)
+    }
+
+    private fun validateTermuxCommandSafety(
+        command: String,
+        projectRoot: String,
+        workdir: String,
+    ): String {
+        require(projectRoot.isNotBlank() && File(projectRoot).exists()) {
+            "Security block: Open a project workspace folder before running Termux commands."
+        }
+        val rootCanonical = File(projectRoot).canonicalFile.path.trimEnd('/')
+        val resolvedWorkdir = if (workdir.isBlank()) {
+            rootCanonical
+        } else {
+            val candidate = if (workdir.trim().startsWith("/")) {
+                File(workdir.trim())
+            } else {
+                File(rootCanonical, workdir.trim())
+            }
+            candidate.canonicalFile.path.trimEnd('/')
+        }
+        require(resolvedWorkdir == rootCanonical || resolvedWorkdir.startsWith("$rootCanonical/")) {
+            "Security block: run_termux workdir ($resolvedWorkdir) is outside the active workspace ($rootCanonical)."
+        }
+
+        // 1. Always hard-block system/app/privilege/package-removal commands
+        val forbiddenSystemPatterns = listOf(
+            Regex("(?i)\\b(?:su|sudo|tsu|magisk|adb)\\b"),
+            Regex("(?i)\\bpm\\s+(?:uninstall|clear|disable|disable-user|hide|revoke|grant|install)\\b"),
+            Regex("(?i)\\bam\\s+(?:force-stop|kill|kill-all)\\b"),
+            Regex("(?i)\\b(?:pkg|apt|apt-get)\\s+(?:uninstall|remove|purge|autoremove)\\b"),
+            Regex("(?i)\\bdpkg\\s+(?:-r|--remove|-P|--purge)\\b"),
+            Regex("(?i)\\b(?:mkfs|wipefs|shred|reboot|shutdown)\\b"),
+            Regex("(?i)\\bdd\\s+.*\\bof=/dev/"),
+            Regex(":\\(\\)\\s*\\{\\s*:\\|:\\s*&\\s*\\}\\s*;:"),
+            Regex("(?i)(?:\\.termux/termux\\.properties|/system/|/vendor/|/product/|/data/app|/data/user)"),
+        )
+        if (forbiddenSystemPatterns.any { it.containsMatchIn(command) }) {
+            error("Security block: System, app-management, privilege, or package-removal commands are strictly disabled in GG Code.")
+        }
+
+        // 2. Strict workspace boundary enforcement for delete / move / overwrite commands
+        val mutatingRegex = Regex(
+            "(?i)(?:\\b(?:rm|rmdir|unlink|mv|chmod|chown|truncate)\\b|-delete\\b|shutil\\.rmtree|os\\.remove|os\\.unlink|\\.unlink\\(|\\bsed\\s+-i\\b)",
+        )
+        if (mutatingRegex.containsMatchIn(command)) {
+            // Block wildcard or root deletion inside/outside workspace
+            val badTargets = listOf(
+                Regex("(?i)\\brm\\s+[^\\n;|&]*\\s+(?:/|\\.|\\*|\\./\\*|~|\\\$HOME|\\\$\\{HOME\\})(?:\\s|$|[;|&])"),
+                Regex("(?i)\\b(?:rm|rmdir|unlink|mv)\\s+[^\\n;|&]*(?:\\.\\./|/\\.\\.)"),
+                Regex("(?i)\\b(?:rm|rmdir|unlink|mv)\\s+[^\\n;|&]*(?:~|\\\$HOME|\\\$\\{HOME\\})"),
+            )
+            if (badTargets.any { it.containsMatchIn(command) }) {
+                error("Security block: Refused destructive command using parent traversal (..), home (~), root, or wildcard wipe.")
+            }
+
+            // Block touching protected personal folders unless that exact folder is the active workspace
+            val protectedDirs = listOf(
+                "/storage/emulated/0/DCIM",
+                "/storage/emulated/0/Pictures",
+                "/storage/emulated/0/Download",
+                "/storage/emulated/0/Documents",
+                "/storage/emulated/0/Movies",
+                "/storage/emulated/0/Music",
+                "/storage/emulated/0/WhatsApp",
+                "/storage/emulated/0/Android",
+                "/storage/emulated/0/Telegram",
+                "/storage/emulated/0/Recordings",
+            )
+            val normalizedCmd = command.replace("/sdcard/", "/storage/emulated/0/")
+            for (dir in protectedDirs) {
+                if (normalizedCmd.contains(dir, ignoreCase = true) &&
+                    !rootCanonical.startsWith(dir, ignoreCase = true)
+                ) {
+                    error("Security block: Refused modifying protected personal folder ($dir).")
+                }
+            }
+
+            // Every absolute storage/home path referenced alongside a mutating command must stay strictly inside rootCanonical
+            val absPathRegex = Regex("(?<![A-Za-z0-9_])(/(?:storage/emulated/0|sdcard|data/data/com\\.termux/files/home|data/data|etc)[^\\s\"'`|;&><()]*)")
+            val matches = absPathRegex.findAll(command).map { it.groupValues[1] }.toList()
+            for (rawPath in matches) {
+                val normPath = if (rawPath.startsWith("/sdcard")) {
+                    "/storage/emulated/0" + rawPath.removePrefix("/sdcard")
+                } else {
+                    rawPath
+                }.trimEnd('/')
+                if (normPath == rootCanonical) {
+                    error("Security block: Cannot delete or move the active workspace root itself ($rootCanonical).")
+                }
+                if (!normPath.startsWith("$rootCanonical/")) {
+                    error("Security block: Refused destructive command targeting path outside active workspace ($normPath).")
+                }
+            }
+        }
+
+        return resolvedWorkdir
+    }
+
     fun runTermuxCommand(
         context: Context?,
         projectRoot: String,
@@ -475,20 +672,9 @@ object AgentFileTools {
             }
         }
 
-        // Safety guard against destructive commands from hallucinating models
-        val dangerousPatterns = listOf(
-            Regex("""\brm\s+-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*\s+(/|/sdcard|/storage/emulated/0|\${'$'}HOME|~)(?:\s|$|/\*)"""),
-            Regex("""\brm\s+-[a-zA-Z]*f[a-zA-Z]*r[a-zA-Z]*\s+(/|/sdcard|/storage/emulated/0|\${'$'}HOME|~)(?:\s|$|/\*)"""),
-            Regex("""\bmkfs\b"""),
-            Regex("""\bdd\s+if=.*of=/dev/"""),
-            Regex(""":\(\)\s*\{\s*:\|:\s*&\s*\}\s*;:"""),
-        )
-        if (dangerousPatterns.any { it.containsMatchIn(command) }) {
-            error("Safety guard blocked a potentially destructive shell command. Run it manually in Termux if truly intended.")
-        }
+        val resolvedWorkdir = validateTermuxCommandSafety(command, projectRoot, workdir)
 
         val bridgeDir = File("/storage/emulated/0/.ggcode_termux").apply { mkdirs() }
-        // Clean up temp files older than 1 hour
         val nowMs = System.currentTimeMillis()
         bridgeDir.listFiles()?.forEach { f ->
             if (nowMs - f.lastModified() > 3_600_000L) {
@@ -502,12 +688,6 @@ object AgentFileTools {
         val exitFile = File(bridgeDir, "exit_$jobId.txt")
         val pidFile = File(bridgeDir, "pid_$jobId.txt")
 
-        val resolvedWorkdir = when {
-            workdir.isNotBlank() -> workdir.trim()
-            projectRoot.isNotBlank() && File(projectRoot).exists() -> projectRoot
-            else -> "/data/data/com.termux/files/home"
-        }
-
         val escapedWorkdir = resolvedWorkdir.replace("'", "'\\''")
         val wrapperScript = buildString {
             appendLine("#!/data/data/com.termux/files/usr/bin/bash")
@@ -515,7 +695,7 @@ object AgentFileTools {
             appendLine("export HOME=/data/data/com.termux/files/home")
             appendLine("export PATH=\"/data/data/com.termux/files/usr/bin:/data/data/com.termux/files/usr/bin/applets:\$PATH\"")
             appendLine("echo \$\$ > '${pidFile.absolutePath}'")
-            appendLine("cd '$escapedWorkdir' 2>/dev/null || cd \"\$HOME\"")
+            appendLine("cd '$escapedWorkdir' || exit 1")
             appendLine(": > '${outFile.absolutePath}'")
             appendLine("{")
             appendLine(command)
@@ -604,7 +784,6 @@ object AgentFileTools {
                 else -> "Exit code: $exitCode\n${trimmedOutput.ifBlank { "(no output)" }}"
             }
         } finally {
-            // If command did not finish cleanly (timeout or Stop button), kill its Termux process tree
             if (!exitFile.exists() && pidFile.exists()) {
                 val pid = runCatching { pidFile.readText(Charsets.UTF_8).trim().toInt() }.getOrNull()
                 if (pid != null && pid > 1) {

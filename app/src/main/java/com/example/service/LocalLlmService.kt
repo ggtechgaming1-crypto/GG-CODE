@@ -185,7 +185,7 @@ class LocalLlmService : Service() {
             statusDetail = "Loading $modelName on 127.0.0.1:$port…",
             errorMessage = null,
             recentLogs = listOf(
-                "$ ${binaryFile.name} -m ${modelFile.absolutePath} --port $port -c $contextSize -t $threads",
+                "$ ${binaryFile.name} -m ${modelFile.absolutePath} --host 127.0.0.1 --port $port -c $contextSize -t $threads -np 1 -b 512 -ub 256",
             ),
             startedAt = System.currentTimeMillis(),
         )
@@ -196,9 +196,13 @@ class LocalLlmService : Service() {
                 val command = listOf(
                     binaryFile.absolutePath,
                     "-m", modelFile.absolutePath,
+                    "--host", "127.0.0.1",
                     "--port", port.toString(),
                     "-c", contextSize.toString(),
                     "-t", threads.toString(),
+                    "-np", "1",
+                    "-b", "512",
+                    "-ub", "256",
                 )
 
                 val processBuilder = ProcessBuilder(command).apply {
