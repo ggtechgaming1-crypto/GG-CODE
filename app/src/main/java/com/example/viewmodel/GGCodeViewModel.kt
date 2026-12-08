@@ -466,9 +466,24 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
                                 },
                             )
                         } else {
-                            val prevSignatures = latestSession.messages
+                            val recentAssistantMsgs = latestSession.messages
                                 .filter { it.role == MessageRole.ASSISTANT && it.id != assistantId }
                                 .takeLast(6)
+                            val lastEditIdx = recentAssistantMsgs.indexOfLast { msg ->
+                                msg.toolCalls.any { tc ->
+                                    tc.name == AgentFileTools.TOOL_WRITE_FILE ||
+                                        tc.name == AgentFileTools.TOOL_PATCH_FILE ||
+                                        (tc.name == AgentFileTools.TOOL_RUN_TERMUX &&
+                                            Regex("""(?i)(sed\s+-i|tee\s|cat\s*<<|write_text|writeText|open\([^)]*['"]w)""")
+                                                .containsMatchIn(tc.argumentsJson))
+                                }
+                            }
+                            val sinceLastEdit = if (lastEditIdx >= 0) {
+                                recentAssistantMsgs.drop(lastEditIdx + 1)
+                            } else {
+                                recentAssistantMsgs
+                            }
+                            val prevSignatures = sinceLastEdit
                                 .flatMap { it.toolCalls }
                                 .map { "${it.name}::${it.argumentsJson.trim()}" }
                                 .toSet()
