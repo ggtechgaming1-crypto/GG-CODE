@@ -316,6 +316,7 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
                     MAX_ONLINE_AGENT_TURNS
                 }
                 var finishedNaturally = false
+                var readOnlyStreak = 0
                 for (turn in 0 until maxTurns) {
                     val snapshot = _uiState.value
                     val currentSession = snapshot.sessions.firstOrNull { it.id == sessionId } ?: break
@@ -427,7 +428,15 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
 
                     val processedCalls = mutableListOf<AgentToolCall>()
                     var repeatedCallCount = 0
-                    for (toolCall in receivedToolCalls) {
+                    val hasWriteOrBuild = receivedToolCalls.any { call ->
+                        call.name == AgentFileTools.TOOL_WRITE_FILE ||
+                            call.name == AgentFileTools.TOOL_PATCH_FILE ||
+                            (call.name == AgentFileTools.TOOL_RUN_TERMUX &&
+                                Regex("""(?i)(apktool\s+b|apksigner|zipalign|keytool|gradlew|kotlinc|javac|sed\s+-i|tee\s|cat\s*<<)""")
+                                    .containsMatchIn(call.argumentsJson))
+                    }
+                    readOnlyStreak = if (hasWriteOrBuild) 0 else readOnlyStreak + 1
+                    for ((callIndex, toolCall) in receivedToolCalls.withIndex()) {
                         val latestState = _uiState.value
                         val latestSession = latestState.sessions.firstOrNull { it.id == sessionId } ?: break
                         val permission = AgentFileTools.evaluatePermission(
@@ -536,11 +545,16 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
                             msg.copy(toolCalls = updatedList)
                         }
 
+                        val stallNudge = if (readOnlyStreak >= 4 && callIndex == receivedToolCalls.lastIndex) {
+                            "\n\n[GG CODE ANTI-STALL]: You have spent $readOnlyStreak consecutive turns only reading/scanning without editing or building. STOP further inspection immediately and run the patch, compile, and sign steps now."
+                        } else {
+                            ""
+                        }
                         appendMessage(
                             sessionId,
                             ChatMessage(
                                 role = MessageRole.TOOL,
-                                content = finalCall.resultOutput,
+                                content = finalCall.resultOutput + stallNudge,
                                 toolCallId = finalCall.id,
                                 toolName = finalCall.name,
                                 timestamp = System.currentTimeMillis(),

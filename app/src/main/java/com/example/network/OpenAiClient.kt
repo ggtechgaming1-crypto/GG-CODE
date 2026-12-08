@@ -410,14 +410,15 @@ class OpenAiClient {
         val valid = messages.filterNot { it.isError }
         if (valid.isEmpty()) return emptyList()
 
-        val maxCharBudget = if (isLocalOffline) 12_000 else 64_000
+        val maxCharBudget = if (isLocalOffline) 12_000 else 96_000
         val kept = ArrayDeque<ChatMessage>()
         var usedChars = 0
 
         for (index in valid.indices.reversed()) {
             val original = valid[index]
-            val isLatestTurn = index >= valid.lastIndex - 2
-            val toolLimit = if (isLocalOffline) 320 else 600
+            val recentWindow = if (isLocalOffline) 2 else 8
+            val isLatestTurn = index >= valid.lastIndex - recentWindow
+            val toolLimit = if (isLocalOffline) 400 else 3_500
             val assistantLimit = if (isLocalOffline) 1200 else 6000
             val cleaned = when {
                 !isLatestTurn && original.role == MessageRole.TOOL && original.content.length > toolLimit ->
