@@ -464,22 +464,29 @@ class OpenAiClient {
         val valid = messages.filterNot { it.isError }
         if (valid.isEmpty()) return emptyList()
 
-        val maxCharBudget = if (isLocalOffline) 12_000 else 96_000
+        val maxCharBudget = if (isLocalOffline) 10_000 else 96_000
         val kept = ArrayDeque<ChatMessage>()
         var usedChars = 0
 
         for (index in valid.indices.reversed()) {
             val original = valid[index]
-            val recentWindow = if (isLocalOffline) 2 else 8
-            val isLatestTurn = index >= valid.lastIndex - recentWindow
-            val toolLimit = if (isLocalOffline) 400 else 3_500
-            val assistantLimit = if (isLocalOffline) 1200 else 6000
-            val cleaned = when {
-                !isLatestTurn && original.role == MessageRole.TOOL && original.content.length > toolLimit ->
-                    original.copy(content = original.content.take(toolLimit) + "\n...[compressed]")
-                !isLatestTurn && original.role == MessageRole.ASSISTANT && original.content.length > assistantLimit ->
-                    original.copy(content = original.content.take(assistantLimit) + "\n...[compressed]")
-                else -> original
+            val cleaned = if (isLocalOffline) {
+                when {
+                    original.role == MessageRole.TOOL && original.content.length > 600 ->
+                        original.copy(content = original.content.take(600) + "\n...[trimmed]")
+                    original.role == MessageRole.ASSISTANT && original.content.length > 1600 ->
+                        original.copy(content = original.content.take(1600) + "\n...[trimmed]")
+                    else -> original
+                }
+            } else {
+                val isLatestTurn = index >= valid.lastIndex - 8
+                when {
+                    !isLatestTurn && original.role == MessageRole.TOOL && original.content.length > 3_500 ->
+                        original.copy(content = original.content.take(3_500) + "\n...[compressed]")
+                    !isLatestTurn && original.role == MessageRole.ASSISTANT && original.content.length > 6000 ->
+                        original.copy(content = original.content.take(6000) + "\n...[compressed]")
+                    else -> original
+                }
             }
 
             val msgChars = cleaned.content.length +
@@ -679,7 +686,7 @@ class OpenAiClient {
                 add("stream_options", JsonObject().apply { addProperty("include_usage", true) })
             }
             if (includeTools) {
-                add("tools", AgentFileTools.toolDefinitionsJson())
+                add("tools", AgentFileTools.toolDefinitionsJson(offlineCompact = isLocalOffline))
                 addProperty("tool_choice", "auto")
             }
             if (includeReasoningField && reasoningEffort.apiValue != null) {
@@ -701,7 +708,7 @@ class OpenAiClient {
             appendLine("Write complete, working code without placeholders or TODOs. Keep responses concise.")
             if (projectName.isNotBlank()) appendLine("Project: $projectName")
             if (projectPath.isNotBlank()) appendLine("Workspace: $projectPath")
-            appendLine("Use file tools for reading/writing project files and run_termux for building or testing.")
+            appendLine("Prefer patch_file for small edits instead of rewriting whole files. Use list_files, read_file, write_file, and run_termux as needed.")
         }
     } else buildString {
         appendLine("You are GG Code, an expert senior software engineering coding agent running on Android.")

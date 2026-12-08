@@ -31,7 +31,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: app/src/main/jniLibs/arm64-v8a/libllama_server.so
-          key: llama-server-arm64-vulkan-v2
+          key: llama-server-arm64-vulkan-v3
 
       - name: Build llama-server for Android ARM64 (Vulkan GPU + CPU)
         if: steps.cache-llama.outputs.cache-hit != 'true'
@@ -69,6 +69,7 @@ jobs:
             -DGGML_OPENMP=OFF \
             -DGGML_NATIVE=OFF \
             -DGGML_VULKAN=ON \
+            -DGGML_CPU_KLEIDIAI=ON \
             -DVulkan_INCLUDE_DIR=/tmp/vulkan-inc \
             -DVulkan_LIBRARY=$VULKAN_LIB \
             -DVulkan_GLSLC_EXECUTABLE=$GLSLC_BIN \

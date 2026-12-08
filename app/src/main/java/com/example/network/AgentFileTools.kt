@@ -49,6 +49,31 @@ object AgentFileTools {
         .followRedirects(true)
         .build()
 
+    fun toolDefinitionsJson(offlineCompact: Boolean): JsonArray {
+        val allTools = toolDefinitionsJson()
+        if (!offlineCompact) return allTools
+        val offlineAllowed = setOf(
+            TOOL_LIST_FILES,
+            TOOL_READ_FILE,
+            TOOL_WRITE_FILE,
+            TOOL_PATCH_FILE,
+            "run_termux",
+            "run_shell",
+            "execute_command",
+        )
+        return JsonArray().apply {
+            for (elem in allTools) {
+                val fnName = elem.asJsonObject
+                    .getAsJsonObject("function")
+                    ?.get("name")
+                    ?.asString
+                if (fnName in offlineAllowed) {
+                    add(elem)
+                }
+            }
+        }
+    }
+
     fun toolDefinitionsJson(): JsonArray {
         return JsonArray().apply {
             add(
