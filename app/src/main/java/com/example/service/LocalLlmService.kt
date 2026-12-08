@@ -97,8 +97,8 @@ class LocalLlmService : Service() {
                     .coerceIn(512, 131072)
                 val threads = intent.getIntExtra(EXTRA_THREADS, LocalLlmState.DEFAULT_THREADS)
                     .coerceIn(1, 32)
-                val useVulkanGpu = intent.getBooleanExtra(EXTRA_USE_VULKAN, true)
-                val gpuLayers = intent.getIntExtra(EXTRA_GPU_LAYERS, 99).coerceIn(0, 999)
+                val useVulkanGpu = intent.getBooleanExtra(EXTRA_USE_VULKAN, false)
+                val gpuLayers = intent.getIntExtra(EXTRA_GPU_LAYERS, 12).coerceIn(0, 999)
 
                 promoteToForeground("Starting on-device server on 127.0.0.1:$port…")
                 launchLlamaServer(
@@ -125,8 +125,8 @@ class LocalLlmService : Service() {
         port: Int,
         contextSize: Int,
         threads: Int,
-        useVulkanGpu: Boolean = true,
-        gpuLayers: Int = 99,
+        useVulkanGpu: Boolean = false,
+        gpuLayers: Int = 12,
         allowCpuFallback: Boolean = true,
     ) {
         terminateCurrentProcess(resetToStandby = false)

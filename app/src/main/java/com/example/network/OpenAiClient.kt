@@ -56,8 +56,8 @@ class OpenAiClient {
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
-        .readTimeout(0, TimeUnit.SECONDS)
-        .retryOnConnectionFailure(true)
+        .readTimeout(300, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(false)
         .build()
 
     private val shortClient: OkHttpClient = OkHttpClient.Builder()
