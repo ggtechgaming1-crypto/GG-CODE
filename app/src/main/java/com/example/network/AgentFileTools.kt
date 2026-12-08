@@ -598,6 +598,21 @@ object AgentFileTools {
             error("Security block: System, app-management, privilege, or package-removal commands are strictly disabled in GG Code.")
         }
 
+        // 1b. Strictly keep ALL /storage/emulated/0 and /sdcard references inside the active workspace
+        val storagePathRegex = Regex("(?<![A-Za-z0-9_])(/(?:storage/emulated/0|sdcard)(?:/[^\\s\"'`|;&><()]*)?)")
+        val storageMatches = storagePathRegex.findAll(command).map { it.groupValues[1] }.toList()
+        for (rawPath in storageMatches) {
+            val normPath = if (rawPath.startsWith("/sdcard")) {
+                "/storage/emulated/0" + rawPath.removePrefix("/sdcard")
+            } else {
+                rawPath
+            }.trimEnd('/')
+            val resolvedTarget = runCatching { File(normPath).canonicalFile.path.trimEnd('/') }.getOrDefault(normPath)
+            if (resolvedTarget != rootCanonical && !resolvedTarget.startsWith("$rootCanonical/")) {
+                error("Security block: run_termux can only access files inside the active workspace ($rootCanonical). Outside storage path blocked: $resolvedTarget")
+            }
+        }
+
         // 2. Strict workspace boundary enforcement for delete / move / overwrite commands
         val mutatingRegex = Regex(
             "(?i)(?:\\b(?:rm|rmdir|unlink|mv|chmod|chown|truncate)\\b|-delete\\b|shutil\\.rmtree|os\\.remove|os\\.unlink|\\.unlink\\(|\\bsed\\s+-i\\b)",
@@ -693,6 +708,7 @@ object AgentFileTools {
             appendLine("#!/data/data/com.termux/files/usr/bin/bash")
             appendLine("export PREFIX=/data/data/com.termux/files/usr")
             appendLine("export HOME=/data/data/com.termux/files/home")
+            appendLine("export TMPDIR=/data/data/com.termux/files/usr/tmp")
             appendLine("export PATH=\"/data/data/com.termux/files/usr/bin:/data/data/com.termux/files/usr/bin/applets:\$PATH\"")
             appendLine("echo \$\$ > '${pidFile.absolutePath}'")
             appendLine("cd '$escapedWorkdir' || exit 1")
@@ -778,10 +794,36 @@ object AgentFileTools {
                 finalOutput
             }
 
+            val newlyBuiltApk = if (finishedCleanly && exitCode == 0 && !wasCancelled) {
+                File(resolvedWorkdir)
+                    .walkTopDown()
+                    .maxDepth(4)
+                    .filter { f ->
+                        f.isFile &&
+                            f.extension.equals("apk", ignoreCase = true) &&
+                            f.length() > 10_000L &&
+                            f.lastModified() >= startMs - 2_000L &&
+                            !f.path.contains("/build/apk/", ignoreCase = true) &&
+                            !f.path.contains("/original/", ignoreCase = true)
+                    }
+                    .sortedWith(
+                        compareByDescending<File> { !it.name.contains("unsigned", ignoreCase = true) }
+                            .thenByDescending { it.lastModified() },
+                    )
+                    .firstOrNull()
+            } else {
+                null
+            }
+            val builtApkMarker = if (newlyBuiltApk != null) {
+                "\n[BUILT_APK]: ${newlyBuiltApk.absolutePath}"
+            } else {
+                ""
+            }
+
             when {
                 wasCancelled -> "Cancelled by user.\n$trimmedOutput"
                 !finishedCleanly && System.currentTimeMillis() >= deadlineMs -> "Timed out after ${timeoutSec}s.\n$trimmedOutput"
-                else -> "Exit code: $exitCode\n${trimmedOutput.ifBlank { "(no output)" }}"
+                else -> "Exit code: $exitCode\n${trimmedOutput.ifBlank { "(no output)" }}$builtApkMarker"
             }
         } finally {
             if (!exitFile.exists() && pidFile.exists()) {

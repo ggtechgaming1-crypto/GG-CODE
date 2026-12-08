@@ -223,16 +223,11 @@ object PermissionHelper {
     }
 
     fun findExistingApkInText(text: String): File? {
-        if (!text.contains(".apk", ignoreCase = true)) return null
-        val regex = Regex("(/(?:storage/emulated/0|sdcard)/[^\\s\"'`<>|]+\\.apk)", RegexOption.IGNORE_CASE)
-        val matches = regex.findAll(text).map { it.groupValues[1] }.toList().asReversed()
+        if (!text.contains("[BUILT_APK]:")) return null
+        val regex = Regex("\\[BUILT_APK\\]:\\s*(/[^\\r\\n]+\\.apk)", RegexOption.IGNORE_CASE)
+        val matches = regex.findAll(text).map { it.groupValues[1].trim() }.toList().asReversed()
         for (raw in matches) {
-            val normalized = if (raw.startsWith("/sdcard/")) {
-                "/storage/emulated/0/" + raw.removePrefix("/sdcard/")
-            } else {
-                raw
-            }
-            val file = File(normalized)
+            val file = File(raw)
             if (file.exists() && file.isFile && file.length() > 10_000L) {
                 return file
             }
