@@ -1827,7 +1827,7 @@ private fun LiveStreamMonitorCard(
     val elapsedSec = ((nowMs - safeStart) / 1000L).coerceAtLeast(1L)
     val idleSec = ((nowMs - safeLast) / 1000L).coerceAtLeast(0L)
     val runningTool = toolCalls.lastOrNull { it.status == ToolCallStatus.APPROVED }
-    val isStalled = idleSec >= 8L && runningTool == null
+    val isStalled = runningTool == null && ((liveTokens > 0 && idleSec >= 12L) || (liveTokens == 0 && idleSec >= 45L))
     val tokPerSec = if (liveTokens > 0) (liveTokens.toFloat() / elapsedSec.toFloat()) else 0f
 
     val previewSource = when {

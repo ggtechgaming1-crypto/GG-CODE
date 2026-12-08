@@ -38,6 +38,7 @@ sealed interface StreamEvent {
 
     data class ThinkingDelta(val text: String) : StreamEvent
     data class ContentDelta(val text: String) : StreamEvent
+    data class ToolCallDelta(val toolName: String, val deltaChars: Int) : StreamEvent
     data class ToolCallsReady(val toolCalls: List<AgentToolCall>) : StreamEvent
     data class UsageReported(
         val promptTokens: Int,
@@ -175,6 +176,7 @@ class OpenAiClient {
                     onThinking = { send(StreamEvent.ThinkingDelta(it)) },
                     onContent = { send(StreamEvent.ContentDelta(it)) },
                     onToolCalls = { send(StreamEvent.ToolCallsReady(it)) },
+                    onToolCallDelta = { name, chars -> trySend(StreamEvent.ToolCallDelta(name, chars)) },
                     onUsage = { pTok, cTok, tTok -> trySend(StreamEvent.UsageReported(pTok, cTok, tTok)) },
                 )
 
@@ -213,6 +215,7 @@ class OpenAiClient {
         onThinking: suspend (String) -> Unit,
         onContent: suspend (String) -> Unit,
         onToolCalls: suspend (List<AgentToolCall>) -> Unit,
+        onToolCallDelta: suspend (String, Int) -> Unit = { _, _ -> },
         onUsage: suspend (Int, Int, Int) -> Unit = { _, _, _ -> },
     ): Result<Unit> = withContext(Dispatchers.IO) {
         val firstAttempt = executeSseCall(
@@ -228,6 +231,7 @@ class OpenAiClient {
             onThinking = onThinking,
             onContent = onContent,
             onToolCalls = onToolCalls,
+            onToolCallDelta = onToolCallDelta,
             onUsage = onUsage,
         )
 
@@ -248,6 +252,7 @@ class OpenAiClient {
                 onThinking = onThinking,
                 onContent = onContent,
                 onToolCalls = onToolCalls,
+            onToolCallDelta = onToolCallDelta,
             onUsage = onUsage,
             )
         }
@@ -268,6 +273,7 @@ class OpenAiClient {
         onThinking: suspend (String) -> Unit,
         onContent: suspend (String) -> Unit,
         onToolCalls: suspend (List<AgentToolCall>) -> Unit,
+        onToolCallDelta: suspend (String, Int) -> Unit = { _, _ -> },
         onUsage: suspend (Int, Int, Int) -> Unit = { _, _, _ -> },
     ): Result<Unit> = runCatching {
         val url = "${provider.normalizedBaseUrl()}/chat/completions"
@@ -400,11 +406,17 @@ class OpenAiClient {
                             }
                             val fnObj = tcObj.getAsJsonObject("function")
                             if (fnObj != null) {
+                                var addedChars = 0
                                 fnObj.get("name")?.takeIf { !it.isJsonNull }?.asString?.let {
                                     builder.name.append(it)
+                                    addedChars += it.length
                                 }
                                 fnObj.get("arguments")?.takeIf { !it.isJsonNull }?.asString?.let {
                                     builder.arguments.append(it)
+                                    addedChars += it.length
+                                }
+                                if (addedChars > 0) {
+                                    onToolCallDelta(builder.name.toString().trim(), addedChars)
                                 }
                             }
                         }

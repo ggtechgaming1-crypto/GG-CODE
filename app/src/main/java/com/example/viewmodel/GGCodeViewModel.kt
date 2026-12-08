@@ -416,6 +416,7 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
 
                     val contentBuf = StringBuilder()
                     val thinkingBuf = StringBuilder()
+                var toolCallChars = 0
                     var receivedToolCalls: List<AgentToolCall> = emptyList()
                     var usedProviderName = primaryProvider.name
                     var usedModelId = requestedModel
@@ -465,10 +466,26 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
                                     msg.copy(providerName = usedProviderName, modelId = usedModelId)
                                 }
                             }
+                            is StreamEvent.ToolCallDelta -> {
+                                toolCallChars += event.deltaChars
+                                val liveTok = ((thinkingBuf.length + contentBuf.length + toolCallChars) / 3.6).toInt().coerceAtLeast(1)
+                                val label = if (event.toolName.isNotBlank()) {
+                                    "Writing tool: ${event.toolName}..."
+                                } else {
+                                    "Preparing tool call..."
+                                }
+                                _uiState.update {
+                                    it.copy(
+                                        liveStreamStatus = label,
+                                        liveStreamTokens = liveTok,
+                                        lastStreamActivityMs = System.currentTimeMillis(),
+                                    )
+                                }
+                            }
                             is StreamEvent.ThinkingDelta -> {
                                 thinkingBuf.append(event.text)
                                 val currentThinking = thinkingBuf.toString()
-                                val liveTok = ((thinkingBuf.length + contentBuf.length) / 3.6).toInt().coerceAtLeast(1)
+                                val liveTok = ((thinkingBuf.length + contentBuf.length + toolCallChars) / 3.6).toInt().coerceAtLeast(1)
                                 _uiState.update {
                                     it.copy(
                                         liveStreamStatus = "Thinking / Reasoning...",
@@ -483,7 +500,7 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
                             is StreamEvent.ContentDelta -> {
                                 contentBuf.append(event.text)
                                 val currentContent = contentBuf.toString()
-                                val liveTok = ((thinkingBuf.length + contentBuf.length) / 3.6).toInt().coerceAtLeast(1)
+                                val liveTok = ((thinkingBuf.length + contentBuf.length + toolCallChars) / 3.6).toInt().coerceAtLeast(1)
                                 _uiState.update {
                                     it.copy(
                                         liveStreamStatus = "Writing Code / Response...",
@@ -514,7 +531,7 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
                             }
                             StreamEvent.Completed -> {
                                 val finalInTok = if (reportedPromptTokens > 0) reportedPromptTokens else estPromptTokens
-                                val estOut = ((thinkingBuf.length + contentBuf.length) / 3.6).toInt()
+                                val estOut = ((thinkingBuf.length + contentBuf.length + toolCallChars) / 3.6).toInt()
                                 val finalOutTok = if (reportedCompletionTokens > 0) reportedCompletionTokens else estOut.coerceAtLeast(1)
                                 updateSession(sessionId) { sess ->
                                     sess.copy(
