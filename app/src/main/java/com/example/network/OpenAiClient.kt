@@ -549,12 +549,7 @@ class OpenAiClient {
                                 }
                             }.ifBlank { "Please analyze the attached file(s)." }
 
-                            val mediaAtts = if (isLocalOffline) {
-                addProperty("temperature", 0.2)
-                addProperty("top_p", 0.9)
-                addProperty("min_p", 0.05)
-                addProperty("repeat_penalty", 1.05)
-            } else {
+                            val mediaAtts = if (!isLocalOffline) {
                                 atts.filter { !it.base64Data.isNullOrBlank() }
                             } else {
                                 emptyList()
@@ -666,7 +661,12 @@ class OpenAiClient {
             addProperty("model", modelId)
             add("messages", messagesArray)
             addProperty("stream", true)
-            if (!isLocalOffline) {
+            if (isLocalOffline) {
+                addProperty("temperature", 0.2)
+                addProperty("top_p", 0.9)
+                addProperty("min_p", 0.05)
+                addProperty("repeat_penalty", 1.05)
+            } else {
                 add("stream_options", JsonObject().apply { addProperty("include_usage", true) })
             }
             if (includeTools) {
