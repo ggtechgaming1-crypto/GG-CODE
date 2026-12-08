@@ -128,6 +128,7 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Image
 import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.delay
+import com.example.data.AgentToolCall
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -779,12 +780,12 @@ fun ChatScreen(
                 ) {
                     items(visibleMessages, key = { it.id }) { message ->
                         ChatMessageItem(
-                            liveStreamStatus = if (msg.isStreaming) uiState.liveStreamStatus else "",
-                            liveStreamTokens = if (msg.isStreaming) uiState.liveStreamTokens else 0,
-                            streamStartedAtMs = if (msg.isStreaming) uiState.streamStartedAtMs else 0L,
-                            lastStreamActivityMs = if (msg.isStreaming) uiState.lastStreamActivityMs else 0L,
-                            onDeleteMessage = { onDeleteMessage(msg.id) },
-                            onRemoveAttachment = { attId -> onRemoveAttachment(msg.id, attId) },
+                            liveStreamStatus = if (message.isStreaming) uiState.liveStreamStatus else "",
+                            liveStreamTokens = if (message.isStreaming) uiState.liveStreamTokens else 0,
+                            streamStartedAtMs = if (message.isStreaming) uiState.streamStartedAtMs else 0L,
+                            lastStreamActivityMs = if (message.isStreaming) uiState.lastStreamActivityMs else 0L,
+                            onDeleteMessage = { onDeleteMessage(message.id) },
+                            onRemoveAttachment = { attId -> onRemoveAttachment(message.id, attId) },
                             message = message,
                             pendingToolId = uiState.pendingToolApproval?.toolCall?.id,
                             canSaveFiles = !session?.projectPath.isNullOrBlank(),

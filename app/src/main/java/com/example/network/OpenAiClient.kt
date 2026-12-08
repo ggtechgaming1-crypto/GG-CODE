@@ -213,6 +213,7 @@ class OpenAiClient {
         onThinking: suspend (String) -> Unit,
         onContent: suspend (String) -> Unit,
         onToolCalls: suspend (List<AgentToolCall>) -> Unit,
+        onUsage: suspend (Int, Int, Int) -> Unit = { _, _, _ -> },
     ): Result<Unit> = withContext(Dispatchers.IO) {
         val firstAttempt = executeSseCall(
             provider = provider,
@@ -227,6 +228,7 @@ class OpenAiClient {
             onThinking = onThinking,
             onContent = onContent,
             onToolCalls = onToolCalls,
+            onUsage = onUsage,
         )
 
         if (firstAttempt.isSuccess) return@withContext firstAttempt
@@ -246,6 +248,7 @@ class OpenAiClient {
                 onThinking = onThinking,
                 onContent = onContent,
                 onToolCalls = onToolCalls,
+            onUsage = onUsage,
             )
         }
 
