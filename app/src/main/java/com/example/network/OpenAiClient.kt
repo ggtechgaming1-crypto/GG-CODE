@@ -160,6 +160,7 @@ class OpenAiClient {
                     activeSkills = activeSkills,
                     activeMcpServers = activeMcpServers,
                     reasoningEffort = reasoningEffort,
+                    isLocalOffline = candidate.isLocalOffline,
                 )
 
                 val attempt = tryStreamSingleProvider(
@@ -666,6 +667,14 @@ class OpenAiClient {
                 addProperty("top_p", 0.9)
                 addProperty("min_p", 0.05)
                 addProperty("repeat_penalty", 1.05)
+                if (reasoningEffort == ReasoningEffort.AUTO || reasoningEffort == ReasoningEffort.LOW) {
+                    add(
+                        "chat_template_kwargs",
+                        JsonObject().apply {
+                            addProperty("enable_thinking", false)
+                        },
+                    )
+                }
             } else {
                 add("stream_options", JsonObject().apply { addProperty("include_usage", true) })
             }
@@ -685,7 +694,16 @@ class OpenAiClient {
         activeSkills: List<Skill>,
         activeMcpServers: List<McpServerConfig>,
         reasoningEffort: ReasoningEffort,
-    ): String = buildString {
+        isLocalOffline: Boolean = false,
+    ): String = if (isLocalOffline) {
+        buildString {
+            appendLine("You are GG Code, a fast offline Android coding agent.")
+            appendLine("Write complete, working code without placeholders or TODOs. Keep responses concise.")
+            if (projectName.isNotBlank()) appendLine("Project: $projectName")
+            if (projectPath.isNotBlank()) appendLine("Workspace: $projectPath")
+            appendLine("Use file tools for reading/writing project files and run_termux for building or testing.")
+        }
+    } else buildString {
         appendLine("You are GG Code, an expert senior software engineering coding agent running on Android.")
         appendLine("Provide accurate, complete, copy-paste-ready code without placeholders or TODOs.")
         if (projectName.isNotBlank()) {

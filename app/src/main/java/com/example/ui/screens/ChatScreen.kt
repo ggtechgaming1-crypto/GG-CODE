@@ -378,6 +378,51 @@ fun ChatScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
+                        val offlineProvider = uiState.providers.firstOrNull { it.isLocalOffline }
+                        val onlineProvider = uiState.providers
+                            .filter { !it.isLocalOffline && it.enabled }
+                            .sortedBy { it.priorityOrder }
+                            .firstOrNull()
+                        val isCurrentlyOffline = activeProvider?.isLocalOffline == true
+                        val canQuickToggle = if (isCurrentlyOffline) onlineProvider != null else offlineProvider != null
+
+                        if (canQuickToggle) {
+                            Surface(
+                                shape = CircleShape,
+                                color = if (isCurrentlyOffline) {
+                                    extended.liveStatus.copy(alpha = 0.16f)
+                                } else {
+                                    scheme.primaryContainer
+                                },
+                                modifier = Modifier
+                                    .clickable {
+                                        if (isCurrentlyOffline && onlineProvider != null) {
+                                            val mId = onlineProvider.selectedModel.ifBlank {
+                                                onlineProvider.models.firstOrNull().orEmpty()
+                                            }
+                                            onSelectModel(onlineProvider.id, mId)
+                                        } else if (!isCurrentlyOffline && offlineProvider != null) {
+                                            val mId = offlineProvider.selectedModel.ifBlank {
+                                                localLlmState.modelName.ifBlank {
+                                                    offlineProvider.models.firstOrNull().orEmpty()
+                                                }
+                                            }
+                                            onSelectModel(offlineProvider.id, mId)
+                                        }
+                                    }
+                                    .testTag("quick_online_offline_switch"),
+                            ) {
+                                Text(
+                                    text = if (isCurrentlyOffline) "Offline" else "Online",
+                                    style = CodeLabelStyle,
+                                    color = if (isCurrentlyOffline) extended.liveStatus else scheme.onPrimaryContainer,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                )
+                            }
+                        }
+
                         Box(modifier = Modifier.weight(1f)) {
                             Row(
                                 modifier = Modifier

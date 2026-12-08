@@ -186,6 +186,7 @@ class LocalLlmService : Service() {
         val useGpuBackend = effectiveNgl > 0
         val batchSize = if (useGpuBackend) 128 else 512
         val ubatchSize = if (useGpuBackend) 64 else 256
+        val prefillThreads = (threads + 2).coerceIn(threads, 8)
         val deviceArgs = if (useGpuBackend) emptyList() else listOf("--device", "none")
         val devicePreview = if (useGpuBackend) "" else " --device none"
         val backendTag = if (useGpuBackend) "Vulkan GPU (-ngl $effectiveNgl, -b $batchSize)" else "CPU (--device none)"
@@ -200,7 +201,7 @@ class LocalLlmService : Service() {
             statusDetail = "Loading $modelName ($backendTag) on 127.0.0.1:$port…",
             errorMessage = null,
             recentLogs = listOf(
-                "$ ${binaryFile.name} -m ${modelFile.absolutePath} --host 127.0.0.1 --port $port -c $contextSize -t $threads$devicePreview -ngl $effectiveNgl --jinja -fa on -ctk q8_0 -ctv q8_0 --cache-reuse 256 -np 1 -b $batchSize -ub $ubatchSize",
+                "$ ${binaryFile.name} -m ${modelFile.absolutePath} --host 127.0.0.1 --port $port -c $contextSize -t $threads -tb $prefillThreads$devicePreview -ngl $effectiveNgl --jinja -fa on -ctk q8_0 -ctv q8_0 --cache-reuse 256 -np 1 -b $batchSize -ub $ubatchSize",
             ),
             startedAt = System.currentTimeMillis(),
         )
@@ -215,6 +216,7 @@ class LocalLlmService : Service() {
                     add("--port"); add(port.toString())
                     add("-c"); add(contextSize.toString())
                     add("-t"); add(threads.toString())
+                    add("-tb"); add(prefillThreads.toString())
                     addAll(deviceArgs)
                     add("-ngl"); add(effectiveNgl.toString())
                     add("--jinja")
