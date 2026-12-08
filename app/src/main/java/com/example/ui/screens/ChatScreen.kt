@@ -122,6 +122,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Image
+import java.io.ByteArrayOutputStream
+import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -134,6 +140,8 @@ fun ChatScreen(
     onSelectReasoningEffort: (ReasoningEffort) -> Unit,
     onToggleToolsEnabled: (Boolean) -> Unit = {},
     onSendMessage: (String, List<ChatAttachment>) -> Unit,
+    onDeleteMessage: (String) -> Unit = {},
+    onRemoveAttachment: (String, String) -> Unit = { _, _ -> },
     voiceState: VoiceUiState = VoiceUiState(),
     onStartVoiceInput: () -> Unit = {},
     onStopVoiceInput: () -> Unit = {},
@@ -175,6 +183,7 @@ fun ChatScreen(
     var modelMenuExpanded by remember { mutableStateOf(false) }
     var commandMenuExpanded by remember { mutableStateOf(false) }
     var showGitHubDialog by remember { mutableStateOf(false) }
+    var showTokenDetailsDialog by remember { mutableStateOf(false) }
     var showFileExplorer by remember { mutableStateOf(false) }
     var previewProjectFile by remember { mutableStateOf<File?>(null) }
 
@@ -226,74 +235,28 @@ fun ChatScreen(
         modifier = Modifier.fillMaxSize(),
         containerColor = scheme.background,
         topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = scheme.surface),
-                navigationIcon = {
-                    IconButton(
-                        onClick = onNavigateBack,
-                        modifier = Modifier.testTag("chat_back_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back to sessions",
-                        )
-                    }
-                },
-                title = {
-                    Column(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = scheme.surface),
+                    navigationIcon = {
+                        IconButton(
+                            onClick = onNavigateBack,
+                            modifier = Modifier.testTag("chat_back_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Back to sessions",
+                            )
+                        }
+                    },
+                    title = {
                         Text(
                             text = session?.projectName ?: "GG Code",
                             style = MaterialTheme.typography.titleMedium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        Box {
-                            Row(
-                                modifier = Modifier
-                                    .clickable { modelMenuExpanded = true }
-                                    .testTag("model_switcher_button"),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                if (activeProvider?.isLocalOffline == true &&
-                                    localLlmState.status == LlmServerStatus.LIVE
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(7.dp)
-                                            .clip(CircleShape)
-                                            .background(extended.liveStatus),
-                                    )
-                                }
-                                Text(
-                                    text = activeModelLabel,
-                                    style = CodeLabelStyle,
-                                    color = scheme.primary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.widthIn(max = 180.dp),
-                                )
-                                Icon(
-                                    imageVector = Icons.Filled.ArrowDropDown,
-                                    contentDescription = "Switch model",
-                                    tint = scheme.primary,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-
-                            ModelSwitcherDropdown(
-                                expanded = modelMenuExpanded,
-                                providers = uiState.providers,
-                                localLlmState = localLlmState,
-                                onDismiss = { modelMenuExpanded = false },
-                                onSelect = { providerId, modelId ->
-                                    modelMenuExpanded = false
-                                    onSelectModel(providerId, modelId)
-                                },
-                            )
-                        }
-                    }
-                },
+                    },
                 actions = {
                     if (!session?.projectPath.isNullOrBlank()) {
                         IconButton(
@@ -355,17 +318,107 @@ fun ChatScreen(
                             )
                         }
                     }
-                    IconButton(
-                        onClick = onOpenSettings,
-                        modifier = Modifier.testTag("chat_settings_button"),
+                        IconButton(
+                            onClick = onOpenSettings,
+                            modifier = Modifier.testTag("chat_settings_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Settings,
+                                contentDescription = "Open settings",
+                            )
+                        }
+                    },
+                )
+                // Layer 2: Full Model Name + Real-Time Token Monitor Strip
+                Surface(
+                    color = scheme.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Settings,
-                            contentDescription = "Open settings",
-                        )
+                        Box(modifier = Modifier.weight(1f)) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { modelMenuExpanded = true }
+                                    .testTag("model_switcher_button"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                if (activeProvider?.isLocalOffline == true &&
+                                    localLlmState.status == LlmServerStatus.LIVE
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(extended.liveStatus),
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f, fill = false)
+                                        .horizontalScroll(rememberScrollState()),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = activeModelLabel,
+                                        style = CodeLabelStyle,
+                                        color = scheme.primary,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.Filled.ArrowDropDown,
+                                    contentDescription = "Switch model",
+                                    tint = scheme.primary,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+
+                            ModelSwitcherDropdown(
+                                expanded = modelMenuExpanded,
+                                providers = uiState.providers,
+                                localLlmState = localLlmState,
+                                onDismiss = { modelMenuExpanded = false },
+                                onSelect = { providerId, modelId ->
+                                    modelMenuExpanded = false
+                                    onSelectModel(providerId, modelId)
+                                },
+                            )
+                        }
+
+                        val sessionIn = session?.totalInputTokens ?: 0L
+                        val sessionOut = session?.totalOutputTokens ?: 0L
+                        val sessionTot = sessionIn + sessionOut + uiState.liveStreamTokens
+                        Surface(
+                            shape = MaterialTheme.shapes.small,
+                            color = if (uiState.isGenerating) scheme.primaryContainer else scheme.surfaceContainerHigh,
+                            border = BorderStroke(1.dp, scheme.outlineVariant),
+                            modifier = Modifier.clickable { showTokenDetailsDialog = true },
+                        ) {
+                            Text(
+                                text = if (uiState.isGenerating) {
+                                    "⚡ ~${formatCompactTokenCount(uiState.liveStreamTokens.toLong())} | Tot ${formatCompactTokenCount(sessionTot)}"
+                                } else {
+                                    "↑${formatCompactTokenCount(sessionIn)} ↓${formatCompactTokenCount(sessionOut)} | ${formatCompactTokenCount(sessionTot)}"
+                                },
+                                style = CodeLabelStyle,
+                                color = if (uiState.isGenerating) scheme.onPrimaryContainer else scheme.onSurfaceVariant,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                            )
+                        }
                     }
-                },
-            )
+                }
+                HorizontalDivider(color = scheme.outlineVariant, thickness = 1.dp)
+            }
         },
         bottomBar = {
             Surface(
@@ -409,13 +462,35 @@ fun ChatScreen(
                                             tint = scheme.onSecondaryContainer,
                                         )
                                         Text(
-                                            text = att.fileName,
+                                            text = if (att.isAppIcon) "ic_launcher.png" else att.fileName,
                                             style = MaterialTheme.typography.labelSmall,
                                             color = scheme.onSecondaryContainer,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.widthIn(max = 140.dp),
+                                            modifier = Modifier.widthIn(max = 125.dp),
                                         )
+                                        if (att.mimeType.startsWith("image/", ignoreCase = true) && !att.base64Data.isNullOrBlank()) {
+                                            Surface(
+                                                shape = MaterialTheme.shapes.extraSmall,
+                                                color = if (att.isAppIcon) scheme.primary else scheme.surface,
+                                                modifier = Modifier.clickable {
+                                                    pendingAttachments = pendingAttachments.map { item ->
+                                                        if (item.id == att.id) {
+                                                            convertAttachmentToAppIcon(item, !item.isAppIcon)
+                                                        } else {
+                                                            item
+                                                        }
+                                                    }
+                                                },
+                                            ) {
+                                                Text(
+                                                    text = if (att.isAppIcon) "Icon 192px ✓" else "Make Icon",
+                                                    style = CodeLabelStyle,
+                                                    color = if (att.isAppIcon) scheme.onPrimary else scheme.primary,
+                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                                                )
+                                            }
+                                        }
                                         Icon(
                                             imageVector = Icons.Filled.Close,
                                             contentDescription = "Remove attachment",
@@ -704,6 +779,12 @@ fun ChatScreen(
                 ) {
                     items(visibleMessages, key = { it.id }) { message ->
                         ChatMessageItem(
+                            liveStreamStatus = if (msg.isStreaming) uiState.liveStreamStatus else "",
+                            liveStreamTokens = if (msg.isStreaming) uiState.liveStreamTokens else 0,
+                            streamStartedAtMs = if (msg.isStreaming) uiState.streamStartedAtMs else 0L,
+                            lastStreamActivityMs = if (msg.isStreaming) uiState.lastStreamActivityMs else 0L,
+                            onDeleteMessage = { onDeleteMessage(msg.id) },
+                            onRemoveAttachment = { attId -> onRemoveAttachment(msg.id, attId) },
                             message = message,
                             pendingToolId = uiState.pendingToolApproval?.toolCall?.id,
                             canSaveFiles = !session?.projectPath.isNullOrBlank(),
@@ -744,6 +825,78 @@ fun ChatScreen(
             title = "Preview: ${entryFile.name}",
             projectFilePath = entryFile.absolutePath,
             onDismiss = { previewProjectFile = null },
+        )
+    }
+
+    if (showTokenDetailsDialog) {
+        val sessIn = session?.totalInputTokens ?: 0L
+        val sessOut = session?.totalOutputTokens ?: 0L
+        val sessTotal = sessIn + sessOut + uiState.liveStreamTokens
+        val lifetimeTot = uiState.settings.lifetimeTokens + uiState.liveStreamTokens
+        val historyBytes = visibleMessages.sumOf { m ->
+            m.content.length.toLong() + m.thinking.length.toLong() +
+                m.attachments.sumOf { (it.textContent?.length ?: 0) + (it.base64Data?.length ?: 0) }.toLong()
+        }
+        val pendingBytes = inputText.length.toLong() + pendingAttachments.sumOf {
+            if (it.isAppIcon) 120L else ((it.textContent?.length ?: 0) + (it.base64Data?.length ?: 0)).toLong()
+        }
+        val estPayloadMb = (historyBytes + pendingBytes) / (1024.0 * 1024.0)
+        val payloadWarning = estPayloadMb >= 3.2
+        AlertDialog(
+            onDismissRequest = { showTokenDetailsDialog = false },
+            title = { Text("Live Token & Payload Monitor") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Active Model: $activeModelLabel",
+                        style = CodeLabelStyle,
+                        color = scheme.primary,
+                    )
+                    HorizontalDivider()
+                    Text(
+                        text = String.format(Locale.US, "Current Request Payload: %.2f MB / 4.00 MB", estPayloadMb),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (payloadWarning) scheme.error else scheme.onSurface,
+                    )
+                    if (payloadWarning) {
+                        Text(
+                            text = "Warning: Approaching 4 MB limit. Delete old screenshots/messages or switch to App Icon mode.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.error,
+                        )
+                    }
+                    if (uiState.isGenerating) {
+                        Text(
+                            text = "Live Turn Output: ~${uiState.liveStreamTokens} tokens (${uiState.liveStreamStatus})",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = scheme.primary,
+                        )
+                    }
+                    Text(
+                        text = "Session Input Tokens: $sessIn",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Text(
+                        text = "Session Output Tokens: $sessOut",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Text(
+                        text = "Session Total Tokens: $sessTotal",
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    HorizontalDivider()
+                    Text(
+                        text = "All-Time Lifetime Tokens: $lifetimeTot",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showTokenDetailsDialog = false }) {
+                    Text("Close")
+                }
+            },
         )
     }
 
@@ -1021,14 +1174,30 @@ private suspend fun readAttachmentFromUri(
                 base64Data = null,
             )
         } else {
-            val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
-            ChatAttachment(
-                fileName = fileName,
-                mimeType = mimeType,
-                sizeBytes = actualSize,
-                textContent = null,
-                base64Data = b64,
-            )
+            val isImage = mimeType.startsWith("image/", ignoreCase = true) ||
+                listOf(".png", ".jpg", ".jpeg", ".webp").any { lowerName.endsWith(it) }
+            if (isImage) {
+                val compressed = compressImageForChat(bytes, maxDim = 1024)
+                val finalBytes = compressed?.first ?: bytes
+                val finalMime = compressed?.second ?: mimeType
+                val b64 = Base64.encodeToString(finalBytes, Base64.NO_WRAP)
+                ChatAttachment(
+                    fileName = fileName,
+                    mimeType = finalMime,
+                    sizeBytes = finalBytes.size.toLong(),
+                    textContent = null,
+                    base64Data = b64,
+                )
+            } else {
+                val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                ChatAttachment(
+                    fileName = fileName,
+                    mimeType = mimeType,
+                    sizeBytes = actualSize,
+                    textContent = null,
+                    base64Data = b64,
+                )
+            }
         }
     }.getOrNull()
 }
@@ -1310,6 +1479,12 @@ private fun ChatMessageItem(
     isSpeaking: Boolean = false,
     onSpeak: () -> Unit = {},
     onStopSpeak: () -> Unit = {},
+    liveStreamStatus: String = "",
+    liveStreamTokens: Int = 0,
+    streamStartedAtMs: Long = 0L,
+    lastStreamActivityMs: Long = 0L,
+    onDeleteMessage: () -> Unit = {},
+    onRemoveAttachment: (String) -> Unit = {},
     message: ChatMessage,
     pendingToolId: String?,
     canSaveFiles: Boolean = false,
@@ -1361,17 +1536,41 @@ private fun ChatMessageItem(
                                             color = scheme.onPrimaryContainer,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.widthIn(max = 160.dp),
+                                        )
+                                        Icon(
+                                            imageVector = Icons.Filled.Close,
+                                            contentDescription = "Remove attachment",
+                                            tint = scheme.onPrimaryContainer,
+                                            modifier = Modifier
+                                                .size(14.dp)
+                                                .clickable { onRemoveAttachment(att.id) },
                                         )
                                     }
                                 }
                             }
                         }
                     }
-                    if (message.content.isNotBlank()) {
-                        Text(
-                            text = message.content,
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = scheme.onPrimaryContainer,
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (message.content.isNotBlank()) {
+                            Text(
+                                text = message.content,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = scheme.onPrimaryContainer,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Outlined.Delete,
+                            contentDescription = "Delete message",
+                            tint = scheme.onPrimaryContainer.copy(alpha = 0.72f),
+                            modifier = Modifier
+                                .size(16.dp)
+                                .clickable { onDeleteMessage() },
                         )
                     }
                 }
@@ -1425,12 +1624,38 @@ private fun ChatMessageItem(
                     )
                 }
 
-                if (message.isStreaming) {
-                    CircularProgressIndicator(
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(14.dp),
-                    )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (message.isStreaming) {
+                        CircularProgressIndicator(
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Outlined.Delete,
+                            contentDescription = "Delete message",
+                            tint = scheme.onSurfaceVariant,
+                            modifier = Modifier
+                                .size(16.dp)
+                                .clickable { onDeleteMessage() },
+                        )
+                    }
                 }
+            }
+
+            if (message.isStreaming) {
+                LiveStreamMonitorCard(
+                    statusText = liveStreamStatus,
+                    liveTokens = liveStreamTokens,
+                    startedAtMs = streamStartedAtMs,
+                    lastActivityMs = lastStreamActivityMs,
+                    contentTail = message.content,
+                    thinkingTail = message.thinking,
+                    toolCalls = message.toolCalls,
+                )
             }
 
             if (message.thinking.isNotBlank()) {
@@ -1446,12 +1671,6 @@ private fun ChatMessageItem(
                     canSaveFiles = canSaveFiles,
                     onSaveFile = onSaveCodeFile,
                     onSaveAllFiles = onSaveAllCodeFiles,
-                )
-            } else if (message.isStreaming && message.thinking.isBlank()) {
-                Text(
-                    text = "Streaming response…",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = scheme.onSurfaceVariant,
                 )
             }
 
@@ -1506,4 +1725,189 @@ private fun ChatMessageItem(
             }
         }
     }
+}
+
+@Composable
+private fun LiveStreamMonitorCard(
+    statusText: String,
+    liveTokens: Int,
+    startedAtMs: Long,
+    lastActivityMs: Long,
+    contentTail: String,
+    thinkingTail: String,
+    toolCalls: List<AgentToolCall>,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val extended = GGCodeTheme.extendedColors
+    var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+
+    LaunchedEffect(startedAtMs, lastActivityMs) {
+        while (true) {
+            delay(1000L)
+            nowMs = System.currentTimeMillis()
+        }
+    }
+
+    val safeStart = if (startedAtMs > 0L) startedAtMs else nowMs
+    val safeLast = if (lastActivityMs > 0L) lastActivityMs else safeStart
+    val elapsedSec = ((nowMs - safeStart) / 1000L).coerceAtLeast(1L)
+    val idleSec = ((nowMs - safeLast) / 1000L).coerceAtLeast(0L)
+    val runningTool = toolCalls.lastOrNull { it.status == ToolCallStatus.RUNNING }
+    val isStalled = idleSec >= 8L && runningTool == null
+    val tokPerSec = if (liveTokens > 0) (liveTokens.toFloat() / elapsedSec.toFloat()) else 0f
+
+    val previewSource = when {
+        runningTool != null && runningTool.progressOutput.isNotBlank() -> runningTool.progressOutput
+        contentTail.isNotBlank() -> contentTail
+        thinkingTail.isNotBlank() -> thinkingTail
+        else -> ""
+    }
+    val tailLines = previewSource
+        .lines()
+        .filter { it.isNotBlank() }
+        .takeLast(4)
+        .joinToString("
+") { it.take(120) }
+
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = if (isStalled) scheme.errorContainer.copy(alpha = 0.35f) else scheme.surfaceContainerHighest,
+        border = BorderStroke(1.dp, if (isStalled) scheme.error else scheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(if (isStalled) scheme.error else extended.liveStatus),
+                    )
+                    Text(
+                        text = if (isStalled) {
+                            "Paused / Waiting (${idleSec}s idle)"
+                        } else {
+                            statusText.ifBlank { "Streaming live output..." }
+                        },
+                        style = CodeLabelStyle,
+                        color = if (isStalled) scheme.error else scheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Text(
+                    text = String.format(Locale.US, "%ds · %.1f tok/s · ~%d", elapsedSec, tokPerSec, liveTokens),
+                    style = CodeLabelStyle,
+                    color = scheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
+            if (tailLines.isNotBlank()) {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = scheme.surface,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = tailLines,
+                        style = CodeLabelStyle,
+                        color = scheme.onSurfaceVariant,
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun formatCompactTokenCount(count: Long): String {
+    return when {
+        count >= 1_000_000L -> String.format(Locale.US, "%.1fM", count / 1_000_000.0)
+        count >= 1_000L -> String.format(Locale.US, "%.1fk", count / 1_000.0)
+        else -> count.toString()
+    }
+}
+
+private fun compressImageForChat(rawBytes: ByteArray, maxDim: Int = 1024): Pair<ByteArray, String>? {
+    return runCatching {
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, opts)
+        if (opts.outWidth <= 0 || opts.outHeight <= 0) return@runCatching null
+
+        var sampleSize = 1
+        while (opts.outWidth / sampleSize > maxDim * 2 || opts.outHeight / sampleSize > maxDim * 2) {
+            sampleSize *= 2
+        }
+        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts)
+            ?: return@runCatching null
+
+        val w = decoded.width
+        val h = decoded.height
+        val scaled = if (w > maxDim || h > maxDim) {
+            val scale = maxDim.toFloat() / maxOf(w, h).toFloat()
+            Bitmap.createScaledBitmap(
+                decoded,
+                (w * scale).toInt().coerceAtLeast(1),
+                (h * scale).toInt().coerceAtLeast(1),
+                true,
+            )
+        } else {
+            decoded
+        }
+        val out = ByteArrayOutputStream()
+        val hasAlpha = scaled.hasAlpha()
+        if (hasAlpha) {
+            scaled.compress(Bitmap.CompressFormat.PNG, 100, out)
+        } else {
+            scaled.compress(Bitmap.CompressFormat.JPEG, 84, out)
+        }
+        if (scaled !== decoded) decoded.recycle()
+        decoded.recycle()
+        out.toByteArray() to (if (hasAlpha) "image/png" else "image/jpeg")
+    }.getOrNull()
+}
+
+private fun convertAttachmentToAppIcon(att: ChatAttachment, enableIcon: Boolean): ChatAttachment {
+    if (!enableIcon) {
+        return att.copy(isAppIcon = false)
+    }
+    val b64 = att.base64Data ?: return att.copy(isAppIcon = true)
+    return runCatching {
+        val raw = Base64.decode(b64, Base64.DEFAULT)
+        val bmp = BitmapFactory.decodeByteArray(raw, 0, raw.size) ?: return@runCatching att.copy(isAppIcon = true)
+        val side = minOf(bmp.width, bmp.height).coerceAtLeast(1)
+        val xOff = ((bmp.width - side) / 2).coerceAtLeast(0)
+        val yOff = ((bmp.height - side) / 2).coerceAtLeast(0)
+        val cropped = Bitmap.createBitmap(bmp, xOff, yOff, side, side)
+        val iconBmp = Bitmap.createScaledBitmap(cropped, 192, 192, true)
+        val out = ByteArrayOutputStream()
+        iconBmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+        val iconBytes = out.toByteArray()
+        if (iconBmp !== cropped) iconBmp.recycle()
+        if (cropped !== bmp) cropped.recycle()
+        bmp.recycle()
+        att.copy(
+            mimeType = "image/png",
+            sizeBytes = iconBytes.size.toLong(),
+            base64Data = Base64.encodeToString(iconBytes, Base64.NO_WRAP),
+            isAppIcon = true,
+        )
+    }.getOrDefault(att.copy(isAppIcon = true))
 }

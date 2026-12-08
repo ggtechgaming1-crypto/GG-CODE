@@ -39,6 +39,11 @@ sealed interface StreamEvent {
     data class ThinkingDelta(val text: String) : StreamEvent
     data class ContentDelta(val text: String) : StreamEvent
     data class ToolCallsReady(val toolCalls: List<AgentToolCall>) : StreamEvent
+    data class UsageReported(
+        val promptTokens: Int,
+        val completionTokens: Int,
+        val totalTokens: Int,
+    ) : StreamEvent
     data object Completed : StreamEvent
 }
 
@@ -170,6 +175,7 @@ class OpenAiClient {
                     onThinking = { send(StreamEvent.ThinkingDelta(it)) },
                     onContent = { send(StreamEvent.ContentDelta(it)) },
                     onToolCalls = { send(StreamEvent.ToolCallsReady(it)) },
+                    onUsage = { pTok, cTok, tTok -> trySend(StreamEvent.UsageReported(pTok, cTok, tTok)) },
                 )
 
                 if (attempt.isSuccess) {
@@ -259,9 +265,32 @@ class OpenAiClient {
         onThinking: suspend (String) -> Unit,
         onContent: suspend (String) -> Unit,
         onToolCalls: suspend (List<AgentToolCall>) -> Unit,
+        onUsage: suspend (Int, Int, Int) -> Unit = { _, _, _ -> },
     ): Result<Unit> = runCatching {
         val url = "${provider.normalizedBaseUrl()}/chat/completions"
-        val safeMessages = trimMessagesForContext(messages, provider.isLocalOffline)
+        val mediaMsgIndices = messages.mapIndexedNotNull { idx, m ->
+            if (m.role == MessageRole.USER && m.attachments.any { !it.base64Data.isNullOrBlank() }) idx else null
+        }
+        val keepMediaSet = mediaMsgIndices.takeLast(2).toSet()
+        val compactedMediaMessages = messages.mapIndexed { idx, m ->
+            if (idx !in keepMediaSet && m.attachments.any { !it.base64Data.isNullOrBlank() }) {
+                m.copy(
+                    attachments = m.attachments.map { att ->
+                        if (!att.base64Data.isNullOrBlank()) {
+                            att.copy(
+                                base64Data = null,
+                                textContent = att.textContent ?: "[Earlier image '${att.fileName}' omitted from history to stay under payload limit]",
+                            )
+                        } else {
+                            att
+                        }
+                    },
+                )
+            } else {
+                m
+            }
+        }
+        val safeMessages = trimMessagesForContext(compactedMediaMessages, provider.isLocalOffline)
         val payload = buildRequestBody(
             modelId = modelId,
             systemPrompt = systemPrompt,
@@ -322,6 +351,15 @@ class OpenAiClient {
                     if (chunk.has("error") && !chunk.get("error").isJsonNull) {
                         val errMsg = extractApiErrorMessage(chunk.toString())
                         throw IOException(errMsg.ifBlank { "Stream error from provider." })
+                    }
+
+                    chunk.getAsJsonObject("usage")?.takeIf { !it.isJsonNull }?.let { usageObj ->
+                        val pTok = usageObj.get("prompt_tokens")?.takeIf { !it.isJsonNull }?.asInt ?: 0
+                        val cTok = usageObj.get("completion_tokens")?.takeIf { !it.isJsonNull }?.asInt ?: 0
+                        val tTok = usageObj.get("total_tokens")?.takeIf { !it.isJsonNull }?.asInt ?: (pTok + cTok)
+                        if (pTok > 0 || cTok > 0 || tTok > 0) {
+                            onUsage(pTok, cTok, tTok)
+                        }
                     }
 
                     val choices = chunk.getAsJsonArray("choices") ?: continue

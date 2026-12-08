@@ -42,6 +42,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
+import android.util.Base64
 
 data class PendingToolApproval(
     val sessionId: String,
@@ -60,6 +61,10 @@ data class GGCodeUiState(
     val mcpServers: List<McpServerConfig> = emptyList(),
     val permissionRules: List<PermissionRule> = emptyList(),
     val isGenerating: Boolean = false,
+    val liveStreamStatus: String = "",
+    val liveStreamTokens: Int = 0,
+    val streamStartedAtMs: Long = 0L,
+    val lastStreamActivityMs: Long = 0L,
     val fetchingModelsProviderId: String? = null,
     val pendingToolApproval: PendingToolApproval? = null,
     val snackbarMessage: String? = null,
@@ -211,6 +216,32 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
         updateSession(sessionId) { it.copy(messages = emptyList(), updatedAt = System.currentTimeMillis()) }
     }
 
+    fun deleteSessionMessage(sessionId: String, messageId: String) {
+        updateSession(sessionId) { session ->
+            val updated = session.messages.filterNot { it.id == messageId }
+            session.copy(messages = updated, updatedAt = System.currentTimeMillis())
+        }
+    }
+
+    fun removeAttachmentFromMessage(sessionId: String, messageId: String, attachmentId: String) {
+        updateSession(sessionId) { session ->
+            val updated = session.messages.map { msg ->
+                if (msg.id == messageId) {
+                    val remaining = msg.attachments.filterNot { it.id == attachmentId }
+                    val updatedContent = if (msg.content.isBlank() && remaining.isEmpty()) {
+                        "[Attachment removed]"
+                    } else {
+                        msg.content
+                    }
+                    msg.copy(attachments = remaining, content = updatedContent)
+                } else {
+                    msg
+                }
+            }
+            session.copy(messages = updated, updatedAt = System.currentTimeMillis())
+        }
+    }
+
     // --- Chat & Agentic Tool Execution Loop ---
 
     fun sendMessage(rawInput: String, attachments: List<ChatAttachment> = emptyList()) {
@@ -219,6 +250,32 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
 
         val state = _uiState.value
         val session = state.activeSession ?: return
+
+        val processedAttachments = attachments.map { att ->
+            if (att.isAppIcon && !att.base64Data.isNullOrBlank() && session.projectPath.isNotBlank()) {
+                val savedOk = runCatching {
+                    val iconBytes = Base64.decode(att.base64Data, Base64.DEFAULT)
+                    val rootDir = File(session.projectPath).apply { mkdirs() }
+                    File(rootDir, "ic_launcher.png").writeBytes(iconBytes)
+                    val resDrawable = File(rootDir, "res/drawable")
+                    if (resDrawable.isDirectory) {
+                        File(resDrawable, "ic_launcher.png").writeBytes(iconBytes)
+                    }
+                    true
+                }.getOrDefault(false)
+                if (savedOk) {
+                    att.copy(
+                        fileName = "ic_launcher.png (192x192)",
+                        base64Data = null,
+                        textContent = "App Icon (192x192 PNG with transparency) auto-converted and saved to workspace root as: ic_launcher.png",
+                    )
+                } else {
+                    att
+                }
+            } else {
+                att
+            }
+        }
         if (state.isGenerating) {
             showMessage("Wait for the current response or tap Stop first.")
             return
@@ -232,7 +289,7 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
         val userMessage = ChatMessage(
             role = MessageRole.USER,
             content = expandedPrompt,
-            attachments = attachments,
+            attachments = processedAttachments,
             timestamp = System.currentTimeMillis(),
         )
 
@@ -360,6 +417,22 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
                     var receivedToolCalls: List<AgentToolCall> = emptyList()
                     var usedProviderName = primaryProvider.name
                     var usedModelId = requestedModel
+                    var reportedPromptTokens = 0
+                    var reportedCompletionTokens = 0
+                    val turnStartMs = System.currentTimeMillis()
+                    val estPromptTokens = (
+                        conversationHistory.sumOf { m ->
+                            m.content.length + m.thinking.length + m.attachments.sumOf { it.textContent?.length ?: 0 } + 64
+                        } / 4
+                    ).coerceAtLeast(12)
+                    _uiState.update {
+                        it.copy(
+                            liveStreamStatus = "Connecting to $requestedModel...",
+                            liveStreamTokens = 0,
+                            streamStartedAtMs = turnStartMs,
+                            lastStreamActivityMs = turnStartMs,
+                        )
+                    }
 
                     apiClient.streamChatWithFallback(
                         primaryProvider = primaryProvider,
@@ -379,8 +452,12 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
                             is StreamEvent.ProviderSelected -> {
                                 usedProviderName = event.provider.name
                                 usedModelId = event.modelId
-                                if (!event.fallbackNotice.isNullOrBlank()) {
-                                    _uiState.update { it.copy(lastProviderNotice = event.fallbackNotice) }
+                                _uiState.update {
+                                    it.copy(
+                                        lastProviderNotice = event.fallbackNotice ?: it.lastProviderNotice,
+                                        liveStreamStatus = "Connected · Waiting for first token...",
+                                        lastStreamActivityMs = System.currentTimeMillis(),
+                                    )
                                 }
                                 updateMessage(sessionId, assistantId) { msg ->
                                     msg.copy(providerName = usedProviderName, modelId = usedModelId)
@@ -389,6 +466,14 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
                             is StreamEvent.ThinkingDelta -> {
                                 thinkingBuf.append(event.text)
                                 val currentThinking = thinkingBuf.toString()
+                                val liveTok = ((thinkingBuf.length + contentBuf.length) / 3.6).toInt().coerceAtLeast(1)
+                                _uiState.update {
+                                    it.copy(
+                                        liveStreamStatus = "Thinking / Reasoning...",
+                                        liveStreamTokens = liveTok,
+                                        lastStreamActivityMs = System.currentTimeMillis(),
+                                    )
+                                }
                                 updateMessage(sessionId, assistantId) { msg ->
                                     msg.copy(thinking = currentThinking)
                                 }
@@ -396,17 +481,57 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
                             is StreamEvent.ContentDelta -> {
                                 contentBuf.append(event.text)
                                 val currentContent = contentBuf.toString()
+                                val liveTok = ((thinkingBuf.length + contentBuf.length) / 3.6).toInt().coerceAtLeast(1)
+                                _uiState.update {
+                                    it.copy(
+                                        liveStreamStatus = "Writing Code / Response...",
+                                        liveStreamTokens = liveTok,
+                                        lastStreamActivityMs = System.currentTimeMillis(),
+                                    )
+                                }
                                 updateMessage(sessionId, assistantId) { msg ->
                                     msg.copy(content = currentContent)
                                 }
                             }
                             is StreamEvent.ToolCallsReady -> {
                                 receivedToolCalls = event.toolCalls
+                                val toolNames = receivedToolCalls.joinToString(", ") { it.name }
+                                _uiState.update {
+                                    it.copy(
+                                        liveStreamStatus = "Preparing tool: $toolNames",
+                                        lastStreamActivityMs = System.currentTimeMillis(),
+                                    )
+                                }
                                 updateMessage(sessionId, assistantId) { msg ->
                                     msg.copy(toolCalls = receivedToolCalls)
                                 }
                             }
+                            is StreamEvent.UsageReported -> {
+                                if (event.promptTokens > 0) reportedPromptTokens = event.promptTokens
+                                if (event.completionTokens > 0) reportedCompletionTokens = event.completionTokens
+                            }
                             StreamEvent.Completed -> {
+                                val finalInTok = if (reportedPromptTokens > 0) reportedPromptTokens else estPromptTokens
+                                val estOut = ((thinkingBuf.length + contentBuf.length) / 3.6).toInt()
+                                val finalOutTok = if (reportedCompletionTokens > 0) reportedCompletionTokens else estOut.coerceAtLeast(1)
+                                updateSession(sessionId) { sess ->
+                                    sess.copy(
+                                        totalInputTokens = sess.totalInputTokens + finalInTok,
+                                        totalOutputTokens = sess.totalOutputTokens + finalOutTok,
+                                    )
+                                }
+                                val updatedSettings = _uiState.value.settings.copy(
+                                    lifetimeTokens = _uiState.value.settings.lifetimeTokens + finalInTok + finalOutTok,
+                                )
+                                storage.saveSettings(updatedSettings)
+                                _uiState.update {
+                                    it.copy(
+                                        settings = updatedSettings,
+                                        liveStreamStatus = "",
+                                        liveStreamTokens = 0,
+                                        lastStreamActivityMs = System.currentTimeMillis(),
+                                    )
+                                }
                                 updateMessage(sessionId, assistantId) { msg ->
                                     msg.copy(
                                         content = contentBuf.toString(),
@@ -517,6 +642,12 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
                                         context = getApplication<Application>(),
                                         sessionKey = sessionCacheKey,
                                         onProgress = { liveOut ->
+                                            _uiState.update {
+                                                it.copy(
+                                                    liveStreamStatus = "Running ${toolCall.name}...",
+                                                    lastStreamActivityMs = System.currentTimeMillis(),
+                                                )
+                                            }
                                             val compactOut = liveOut.takeLast(2500)
                                             updateMessage(sessionId, assistantId) { msg ->
                                                 msg.copy(

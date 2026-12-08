@@ -42,6 +42,7 @@ data class ChatAttachment(
     val sizeBytes: Long = 0L,
     val textContent: String? = null,
     val base64Data: String? = null,
+    val isAppIcon: Boolean = false,
 ) {
     val isImage: Boolean
         get() = mimeType.startsWith("image/", ignoreCase = true)
@@ -79,6 +80,8 @@ data class Session(
     val activeModelId: String? = null,
     val reasoningEffort: ReasoningEffort = ReasoningEffort.AUTO,
     val toolsDisabled: Boolean = false,
+    val totalInputTokens: Long = 0L,
+    val totalOutputTokens: Long = 0L,
     val messages: List<ChatMessage> = emptyList(),
 )
 
@@ -153,7 +156,9 @@ data class AppSettings(
     val autoApproveAllPermissions: Boolean = false,
     val autoFallbackEnabled: Boolean = true,
     val defaultReasoningEffort: ReasoningEffort = ReasoningEffort.AUTO,
-    val localEngineConfig: LocalEngineConfig = LocalEngineConfig(),
+    val localEngineConfig: LocalEngineConfig = LocalEngineConfig(,
+    val lifetimeTokens: Long = 0L,
+),
 )
 
 data class AppBackup(

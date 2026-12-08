@@ -243,6 +243,12 @@ fun GGCodeApp(
                             onClearMessages = {
                                 uiState.activeSessionId?.let { viewModel.clearSessionMessages(it) }
                             },
+                            onDeleteMessage = { messageId ->
+                                uiState.activeSessionId?.let { viewModel.deleteSessionMessage(it, messageId) }
+                            },
+                            onRemoveAttachment = { messageId, attachmentId ->
+                                uiState.activeSessionId?.let { viewModel.removeAttachmentFromMessage(it, messageId, attachmentId) }
+                            },
                             onApproveTool = { rememberRule ->
                                 viewModel.approvePendingTool(rememberRule)
                             },
