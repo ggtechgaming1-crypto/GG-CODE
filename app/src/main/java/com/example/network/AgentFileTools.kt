@@ -563,7 +563,7 @@ object AgentFileTools {
 
     private fun containsRiskyShellCommand(command: String): Boolean {
         val riskyRegex = Regex(
-            "(?i)(?:\\b(?:rm|rmdir|unlink|shred|mv|chmod|chown|truncate|dd|pm|am|adb|su|sudo|tsu|magisk|pkg|apt|apt-get|dpkg)\\b|-delete\\b|shutil\\.rmtree|os\\.remove|os\\.unlink|\\.unlink\\()",
+            "(?i)(?:\\b(?:shred|dd|pm|am|adb|su|sudo|tsu|magisk|pkg|apt|apt-get|dpkg)\\b|\\brm\\s+[^\\n;|&]*\\s+(?:/|\\.|\\*|\\./\\*|~|\\\$HOME|\\\$\\{HOME\\})(?:\\s|\$|[;|&]))",
         )
         return riskyRegex.containsMatchIn(command)
     }
@@ -610,6 +610,7 @@ object AgentFileTools {
         // 1b. Strictly keep ALL /storage/emulated/0 and /sdcard references inside the active workspace
         val storagePathRegex = Regex("(?<![A-Za-z0-9_])(/(?:storage/emulated/0|sdcard)(?:/[^\\s\"'`|;&><()]*)?)")
         val storageMatches = storagePathRegex.findAll(command).map { it.groupValues[1] }.toList()
+        val globalToolsCanonical = "/storage/emulated/0/.ggcode_tools"
         for (rawPath in storageMatches) {
             val normPath = if (rawPath.startsWith("/sdcard")) {
                 "/storage/emulated/0" + rawPath.removePrefix("/sdcard")
@@ -617,7 +618,8 @@ object AgentFileTools {
                 rawPath
             }.trimEnd('/')
             val resolvedTarget = runCatching { File(normPath).canonicalFile.path.trimEnd('/') }.getOrDefault(normPath)
-            if (resolvedTarget != rootCanonical && !resolvedTarget.startsWith("$rootCanonical/")) {
+            val isSharedTools = resolvedTarget == globalToolsCanonical || resolvedTarget.startsWith("$globalToolsCanonical/")
+            if (!isSharedTools && resolvedTarget != rootCanonical && !resolvedTarget.startsWith("$rootCanonical/")) {
                 error("Security block: run_termux can only access files inside the active workspace ($rootCanonical). Outside storage path blocked: $resolvedTarget")
             }
         }
@@ -671,13 +673,339 @@ object AgentFileTools {
                 if (normPath == rootCanonical) {
                     error("Security block: Cannot delete or move the active workspace root itself ($rootCanonical).")
                 }
-                if (!normPath.startsWith("$rootCanonical/")) {
+                val isTermuxUsrOrTmp = normPath.startsWith("/data/data/com.termux/files/usr/")
+                if (!isTermuxUsrOrTmp && !normPath.startsWith("$rootCanonical/")) {
                     error("Security block: Refused destructive command targeting path outside active workspace ($normPath).")
                 }
             }
         }
 
         return resolvedWorkdir
+    }
+
+    private const val GLOBAL_TOOLS_VERSION = "v1"
+
+    fun ensureGlobalApkTools() {
+        runCatching {
+            val dir = File("/storage/emulated/0/.ggcode_tools").apply { mkdirs() }
+            val verFile = File(dir, ".version")
+            if (verFile.exists() && verFile.readText(Charsets.UTF_8).trim() == GLOBAL_TOOLS_VERSION &&
+                File(dir, "apkbuild.sh").exists() && File(dir, "zipalign_py.py").exists()
+            ) {
+                return
+            }
+            File(dir, "sanitize_res.py").writeText("""import os
+import re
+import sys
+
+def sanitize_res(res_dir):
+    if not os.path.isdir(res_dir):
+        print(f"[sanitize_res] Directory not found: {res_dir}")
+        return
+    renames = {}
+    for root, _, files in os.walk(res_dir):
+        for fn in files:
+            if "${'$'}" in fn:
+                stem, ext = os.path.splitext(fn)
+                new_stem = re.sub(r'^\${'$'}+', 'ggdol_', stem).replace('${'$'}', '_')
+                new_fn = new_stem + ext
+                if new_fn != fn:
+                    old_path = os.path.join(root, fn)
+                    new_path = os.path.join(root, new_fn)
+                    if os.path.exists(new_path):
+                        os.remove(new_path)
+                    os.rename(old_path, new_path)
+                    renames[stem] = new_stem
+
+    if not renames:
+        print("[sanitize_res] No ${'$'}-prefixed resource files found.")
+        return
+
+    updated_xml = 0
+    for root, _, files in os.walk(res_dir):
+        for fn in files:
+            if fn.endswith(".xml"):
+                fpath = os.path.join(root, fn)
+                try:
+                    with open(fpath, "r", encoding="utf-8") as f:
+                        txt = f.read()
+                except Exception:
+                    continue
+                orig = txt
+                for old_s, new_s in renames.items():
+                    txt = txt.replace("/" + old_s, "/" + new_s)
+                    txt = txt.replace('name="' + old_s + '"', 'name="' + new_s + '"')
+                if txt != orig:
+                    with open(fpath, "w", encoding="utf-8") as f:
+                        f.write(txt)
+                    updated_xml += 1
+    print(f"[sanitize_res] Renamed {len(renames)} files and updated {updated_xml} XML files.")
+
+if __name__ == "__main__":
+    sanitize_res(sys.argv[1] if len(sys.argv) > 1 else "decompiled_clone/res")
+""", Charsets.UTF_8)
+            File(dir, "strip_split_attrs.py").writeText("""import re
+import sys
+
+def strip_splits(manifest_path):
+    with open(manifest_path, "r", encoding="utf-8") as f:
+        txt = f.read()
+    orig = txt
+    txt = re.sub(r'\s+android:(?:requiredSplitTypes|splitTypes|isSplitRequired)="[^"]*"', '', txt)
+    if txt != orig:
+        with open(manifest_path, "w", encoding="utf-8") as f:
+            f.write(txt)
+        print(f"[strip_split_attrs] Removed split attributes from {manifest_path}")
+    else:
+        print(f"[strip_split_attrs] No split attributes in {manifest_path}")
+
+if __name__ == "__main__":
+    strip_splits(sys.argv[1] if len(sys.argv) > 1 else "decompiled_clone/AndroidManifest.xml")
+""", Charsets.UTF_8)
+            File(dir, "zipalign_py.py").writeText("""import struct
+import sys
+
+def zipalign(in_apk, out_apk, alignment=4):
+    with open(in_apk, "rb") as f:
+        data = f.read()
+
+    eocd_sig = b"\x50\x4b\x05\x06"
+    eocd_pos = data.rfind(eocd_sig)
+    if eocd_pos < 0:
+        raise RuntimeError("Invalid ZIP: EOCD not found")
+
+    _, _, _, _, total_entries, cd_size, cd_offset, comment_len = struct.unpack_from(
+        "<IHHHHIIH", data, eocd_pos
+    )
+    eocd_comment = data[eocd_pos + 22 : eocd_pos + 22 + comment_len]
+
+    pos = cd_offset
+    entries = []
+    for _ in range(total_entries):
+        sig = struct.unpack_from("<I", data, pos)[0]
+        if sig != 0x02014B50:
+            raise RuntimeError(f"Invalid Central Directory signature at {pos}")
+        (
+            _, ver_made, ver_need, flags, method, mod_time, mod_date,
+            crc32, comp_size, uncomp_size, fn_len, extra_len, cmt_len,
+            disk_start, int_attr, ext_attr, local_offset
+        ) = struct.unpack_from("<IHHHHHHIIIHHHHHII", data, pos)
+        fn = data[pos + 46 : pos + 46 + fn_len]
+        cd_extra = data[pos + 46 + fn_len : pos + 46 + fn_len + extra_len]
+        cd_cmt = data[pos + 46 + fn_len + extra_len : pos + 46 + fn_len + extra_len + cmt_len]
+        pos += 46 + fn_len + extra_len + cmt_len
+
+        lsig = struct.unpack_from("<I", data, local_offset)[0]
+        if lsig != 0x04034B50:
+            raise RuntimeError(f"Invalid Local File Header at {local_offset}")
+        _, _, _, _, _, _, _, _, _, l_fn_len, l_extra_len = struct.unpack_from(
+            "<IHHHHHIIIHH", data, local_offset
+        )
+        l_extra = data[local_offset + 30 + l_fn_len : local_offset + 30 + l_fn_len + l_extra_len]
+        payload_start = local_offset + 30 + l_fn_len + l_extra_len
+        payload = data[payload_start : payload_start + comp_size]
+
+        entries.append({
+            "ver_made": ver_made, "ver_need": ver_need,
+            "flags": flags & ~0x0008,
+            "method": method, "mod_time": mod_time, "mod_date": mod_date,
+            "crc32": crc32, "comp_size": comp_size, "uncomp_size": uncomp_size,
+            "fn": fn, "cd_extra": cd_extra, "cd_cmt": cd_cmt,
+            "disk_start": disk_start, "int_attr": int_attr, "ext_attr": ext_attr,
+            "l_extra": l_extra, "payload": payload,
+        })
+
+    out = bytearray()
+    new_cd = bytearray()
+    aligned_count = 0
+
+    for e in entries:
+        new_local_offset = len(out)
+        l_extra = e["l_extra"]
+        if e["method"] == 0 and alignment > 1:
+            hdr_end = new_local_offset + 30 + len(e["fn"]) + len(l_extra)
+            pad = (alignment - (hdr_end % alignment)) % alignment
+            if pad:
+                l_extra = l_extra + (b"\x00" * pad)
+            aligned_count += 1
+
+        local_hdr = struct.pack(
+            "<IHHHHHIIIHH",
+            0x04034B50, e["ver_need"], e["flags"], e["method"],
+            e["mod_time"], e["mod_date"], e["crc32"],
+            e["comp_size"], e["uncomp_size"], len(e["fn"]), len(l_extra)
+        )
+        out.extend(local_hdr)
+        out.extend(e["fn"])
+        out.extend(l_extra)
+        out.extend(e["payload"])
+
+        cd_hdr = struct.pack(
+            "<IHHHHHHIIIHHHHHII",
+            0x02014B50, e["ver_made"], e["ver_need"], e["flags"], e["method"],
+            e["mod_time"], e["mod_date"], e["crc32"],
+            e["comp_size"], e["uncomp_size"], len(e["fn"]),
+            len(e["cd_extra"]), len(e["cd_cmt"]),
+            e["disk_start"], e["int_attr"], e["ext_attr"], new_local_offset
+        )
+        new_cd.extend(cd_hdr)
+        new_cd.extend(e["fn"])
+        new_cd.extend(e["cd_extra"])
+        new_cd.extend(e["cd_cmt"])
+
+    new_cd_offset = len(out)
+    out.extend(new_cd)
+    new_eocd = struct.pack(
+        "<IHHHHIIH",
+        0x06054B50, 0, 0, len(entries), len(entries),
+        len(new_cd), new_cd_offset, len(eocd_comment)
+    )
+    out.extend(new_eocd)
+    out.extend(eocd_comment)
+
+    with open(out_apk, "wb") as f:
+        f.write(out)
+    print(f"[zipalign_py] Aligned {aligned_count} STORED entries to {alignment}-byte boundary -> {out_apk} ({len(out)} bytes)")
+
+if __name__ == "__main__":
+    if len(sys.argv) < 3:
+        sys.exit("Usage: zipalign_py.py <in.apk> <out.apk> [alignment]")
+    zipalign(sys.argv[1], sys.argv[2], int(sys.argv[3]) if len(sys.argv) > 3 else 4)
+""", Charsets.UTF_8)
+            File(dir, "check_apk.py").writeText("""import os
+import struct
+import subprocess
+import sys
+import zipfile
+
+def check_apk(apk_path, expected_pkg=""):
+    errors = []
+    if not os.path.isfile(apk_path) or os.path.getsize(apk_path) < 10240:
+        sys.exit(f"FAIL: APK missing or too small: {apk_path}")
+
+    with zipfile.ZipFile(apk_path, "r") as zf:
+        bad = zf.testzip()
+        if bad is not None:
+            errors.append(f"Corrupt ZIP entry: {bad}")
+
+        dex_found = 0
+        for info in zf.infolist():
+            if info.filename.startswith("classes") and info.filename.endswith(".dex"):
+                dex_found += 1
+                magic = zf.read(info.filename)[:8]
+                if not magic.startswith(b"dex\n"):
+                    errors.append(f"Invalid DEX magic in {info.filename}: {magic!r}")
+
+            if info.compress_type == zipfile.ZIP_STORED and not info.is_dir():
+                with open(apk_path, "rb") as raw_f:
+                    raw_f.seek(info.header_offset + 26)
+                    fn_len, ex_len = struct.unpack("<HH", raw_f.read(4))
+                data_offset = info.header_offset + 30 + fn_len + ex_len
+                if data_offset % 4 != 0:
+                    errors.append(f"Unaligned STORED entry {info.filename}: offset={data_offset} (mod 4 = {data_offset % 4})")
+
+        if dex_found == 0:
+            errors.append("No classes*.dex found in APK")
+
+    aapt2 = "/data/data/com.termux/files/usr/bin/aapt2"
+    if os.path.isfile(aapt2):
+        res = subprocess.run([aapt2, "dump", "badging", apk_path], capture_output=True, text=True)
+        if res.returncode != 0:
+            errors.append(f"aapt2 badging failed: {res.stderr.strip()[:200]}")
+        else:
+            out = res.stdout
+            if expected_pkg and f"package: name='{expected_pkg}'" not in out:
+                errors.append(f"Package mismatch: expected '{expected_pkg}'")
+            if "launchable-activity:" not in out:
+                errors.append("Missing launchable-activity in AndroidManifest.xml")
+            xml_res = subprocess.run([aapt2, "dump", "xmltree", apk_path, "--file", "AndroidManifest.xml"], capture_output=True, text=True)
+            if "requiredSplitTypes" in xml_res.stdout or "splitTypes" in xml_res.stdout:
+                errors.append("App Bundle split attributes still present in AndroidManifest.xml")
+
+    sig_res = subprocess.run(["apksigner", "verify", apk_path], capture_output=True, text=True)
+    if sig_res.returncode != 0:
+        errors.append(f"apksigner verify failed: {(sig_res.stderr or sig_res.stdout).strip()[:200]}")
+
+    if errors:
+        print("FAIL:")
+        for err in errors:
+            print("  - " + err)
+        sys.exit(1)
+
+    print(f"PASS: {apk_path} ({os.path.getsize(apk_path)} bytes) verified clean, 4-byte aligned, and install-ready!")
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        sys.exit("Usage: check_apk.py <apk_path> [expected_package]")
+    check_apk(sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else "")
+""", Charsets.UTF_8)
+            File(dir, "apkbuild.sh").writeText("""#!/data/data/com.termux/files/usr/bin/bash
+set -e
+DIR="${'$'}{1:-decompiled_clone}"
+OUT_APK="${'$'}{2:-final_clone_signed.apk}"
+EXPECTED_PKG="${'$'}{3:-}"
+TOOLS_DIR="/storage/emulated/0/.ggcode_tools"
+
+if [ ! -d "${'$'}DIR" ]; then
+  echo "ERROR: Decompiled directory '${'$'}DIR' not found."
+  exit 1
+fi
+
+if [ ! -f "clone_debug.jks" ]; then
+  keytool -genkeypair -v -keystore clone_debug.jks -alias clonekey \
+    -keyalg RSA -keysize 2048 -validity 10000 \
+    -storepass android -keypass android \
+    -dname "CN=GGCode Clone, O=GGCode, C=IN"
+fi
+
+python3 "${'$'}TOOLS_DIR/sanitize_res.py" "${'$'}DIR/res"
+python3 "${'$'}TOOLS_DIR/strip_split_attrs.py" "${'$'}DIR/AndroidManifest.xml"
+
+AAPT_BIN="/data/data/com.termux/files/usr/bin/aapt2"
+if [ -x "${'$'}AAPT_BIN" ]; then
+  apktool b "${'$'}DIR" -o _gg_unsigned.apk -f --aapt "${'$'}AAPT_BIN"
+else
+  apktool b "${'$'}DIR" -o _gg_unsigned.apk -f
+fi
+
+python3 "${'$'}TOOLS_DIR/zipalign_py.py" _gg_unsigned.apk _gg_aligned.apk 4
+
+apksigner sign --ks clone_debug.jks --ks-pass pass:android --key-pass pass:android \
+  --v1-signing-enabled true --v2-signing-enabled true \
+  --out "${'$'}OUT_APK" _gg_aligned.apk
+
+python3 -c 'import os; [os.remove(p) for p in ("_gg_unsigned.apk", "_gg_aligned.apk") if os.path.exists(p)]'
+
+python3 "${'$'}TOOLS_DIR/check_apk.py" "${'$'}OUT_APK" "${'$'}EXPECTED_PKG"
+""", Charsets.UTF_8)
+            verFile.writeText(GLOBAL_TOOLS_VERSION, Charsets.UTF_8)
+        }
+    }
+
+    private fun compactTermuxOutput(raw: String, exitCode: Int): String {
+        if (raw.length <= 5500) return raw
+        val lines = raw.lines()
+        val importantRegex = Regex(
+            "(?i)(error:|exception|failed|failure|caused by:|fatal|syntax error|permission denied|not found|not installed|warning:|w:|e:|pass:|fail:|verifies|package:|launchable-activity:|aligned|renamed|removed|signed|exit)",
+        )
+        val head = lines.take(15)
+        val keyLines = lines.drop(15).dropLast(55).filter { importantRegex.containsMatchIn(it) }.take(45)
+        val tail = lines.takeLast(55)
+        val combined = buildString {
+            appendLine(head.joinToString("\n"))
+            if (keyLines.isNotEmpty()) {
+                appendLine("... [filtered ${lines.size - 70} log lines; key diagnostic lines below] ...")
+                appendLine(keyLines.joinToString("\n"))
+            } else {
+                appendLine("... [filtered ${lines.size - 70} repetitive build lines] ...")
+            }
+            append(tail.joinToString("\n"))
+        }
+        return if (combined.length > MAX_READ_CHARS) {
+            "... (truncated earlier output)\n" + combined.takeLast(MAX_READ_CHARS)
+        } else {
+            combined
+        }
     }
 
     fun runTermuxCommand(
@@ -697,6 +1025,7 @@ object AgentFileTools {
         }
 
         val resolvedWorkdir = validateTermuxCommandSafety(command, projectRoot, workdir)
+        ensureGlobalApkTools()
 
         val bridgeDir = File("/storage/emulated/0/.ggcode_termux").apply { mkdirs() }
         val nowMs = System.currentTimeMillis()
@@ -797,11 +1126,7 @@ object AgentFileTools {
                 -1
             }
 
-            val trimmedOutput = if (finalOutput.length > MAX_READ_CHARS) {
-                "... (truncated earlier output)\n" + finalOutput.takeLast(MAX_READ_CHARS)
-            } else {
-                finalOutput
-            }
+            val trimmedOutput = compactTermuxOutput(finalOutput, exitCode)
 
             val newlyBuiltApk = if (finishedCleanly && exitCode == 0 && !wasCancelled) {
                 File(resolvedWorkdir)

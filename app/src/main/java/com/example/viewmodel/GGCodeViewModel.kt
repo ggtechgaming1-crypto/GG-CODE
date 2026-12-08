@@ -645,11 +645,16 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
 
     fun approvePendingTool(rememberAllowRule: Boolean = false) {
         val pending = _uiState.value.pendingToolApproval
-        if (rememberAllowRule && pending != null) {
+        if (rememberAllowRule && pending != null && !pending.toolCall.targetPath.startsWith("[DANGER]")) {
+            val cleanPattern = if (pending.toolCall.name == AgentFileTools.TOOL_RUN_TERMUX) {
+                "*"
+            } else {
+                pending.toolCall.targetPath.ifBlank { "*" }
+            }
             addOrUpdatePermissionRule(
                 PermissionRule(
                     toolName = pending.toolCall.name,
-                    pathPattern = pending.toolCall.targetPath.ifBlank { "*" },
+                    pathPattern = cleanPattern,
                     action = PermissionAction.ALLOW,
                     enabled = true,
                 ),

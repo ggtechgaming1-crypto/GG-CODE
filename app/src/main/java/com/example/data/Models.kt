@@ -338,18 +338,18 @@ STRICT WORKFLOW — REA Deep Report (.txt):
             description = "Reverse-engineer APK, extract details, build a side-by-side clone, and safely remove ads",
             instructions = """
 STRICT ANTI-LOOP WORKFLOW — Ad Remover Clone:
-- Work strictly inside the active workspace. Never access external storage folders.
-- Limit inspection/scanning to a maximum of 2–3 commands; do NOT re-read unchanged files.
-- Step 1: Find the `.apk` with `list_files`, extract key package/ad-SDK details (save brief notes to `ad_clone_report.txt`), and decompile with `apktool d <apk> -o decompiled_clone -f`.
-- Step 2 (Safe Clone Patch in `AndroidManifest.xml`):
+- Work strictly inside the active workspace. Do NOT re-read unchanged files.
+- Step 1: Find the `.apk` with `list_files`, inspect its package/launcher/ad-SDKs (save concise notes to `ad_clone_report.txt`), and decompile with `apktool d <apk> -o decompiled_clone -f`.
+- Step 2 (Safe Clone Patch in `decompiled_clone/AndroidManifest.xml`):
   1) Expand any relative `android:name=".Something"` to its full original package class name first (prevents `ClassNotFoundException`).
   2) Append `.clone` to `package="..."` and to ALL `android:authorities="..."` (prevents `INSTALL_FAILED_CONFLICTING_PROVIDER`).
   3) Append ` Clone` to the visible app label.
-- Step 3 (Safe Ad Removal — NEVER delete entire `smali/` or `res/` folders):
-  1) Cleanly remove/disable Ad SDK `<activity>`, `<service>`, `<receiver>`, `<provider>`, and ad `<meta-data>` entries (AdMob, AppLovin, Meta Audience Network, Unity Ads, IronSource, AppMetrica) from `AndroidManifest.xml`, keeping core launcher and FileProvider intact.
-  2) Only if an ad-init or ad-show call directly blocks launch, patch just those 1–2 smali methods with clean `return-void`.
-- Step 4 (Single-Shot Build & Sign): Run one chained `run_termux` command: `apktool b decompiled_clone -o clone_unsigned.apk` (never use `--use-aapt2` on apktool 3.x) -> `keytool` (create `clone_debug.jks` if missing) -> `apksigner sign --out final_adfree_clone_signed.apk` -> `apksigner verify`.
-- If `apktool b` fails, fix only the exact failing line (max 2 retries) and deliver `final_adfree_clone_signed.apk`.
+- Step 3 (Clean Ad Removal — NEVER delete entire `smali/` or `res/` folders):
+  1) Remove Ad SDK `<activity>`, `<service>`, `<receiver>`, `<provider>`, and ad `<meta-data>` entries (AppLovin, AdMob/GMS Ads, Meta Audience Network, Yandex, AppMetrica, Vungle) from `AndroidManifest.xml`, EXCEPT keep `com.google.android.gms.ads.APPLICATION_ID` meta-data if GMS ads classes exist (prevents splash crash) and keep core launcher + FileProvider intact.
+  2) Search smali for central entitlement methods (`isPremium`, `isAdFree`, `isPro`, `hasPurchased`, or `premiumhelper` boolean getters) and patch them to return `true` (`const/4 v0, 0x1` / `return v0`) so the app disables all ads cleanly without crashing.
+- Step 4 (One-Shot Build, Align, Sign & Verify):
+  Run `bash /storage/emulated/0/.ggcode_tools/apkbuild.sh decompiled_clone final_adfree_clone_signed.apk <new_clone_package>` via `run_termux`.
+  This pre-built script automatically fixes `$` resource names, strips App-Bundle `requiredSplitTypes`/`splitTypes`, compiles with `--aapt /data/data/com.termux/files/usr/bin/aapt2`, runs 4-byte `zipalign_py.py`, signs with `apksigner`, and runs `check_apk.py` verification.
             """.trimIndent(),
             enabled = false,
         ),
@@ -359,10 +359,10 @@ STRICT ANTI-LOOP WORKFLOW — Ad Remover Clone:
             description = "Create a clean, crash-free side-by-side clone APK without modifying ads or extra code",
             instructions = """
 STRICT ANTI-LOOP WORKFLOW — Safe Clone Only:
-- Work strictly inside the active workspace. Do NOT scan unrelated smali files or touch ads/app logic.
+- Work strictly inside the active workspace. Do NOT scan unrelated smali files.
 - Step 1: Find the `.apk` with `list_files` and decompile with `apktool d <apk> -o decompiled_clone -f`.
-- Step 2: Patch `decompiled_clone/AndroidManifest.xml` cleanly: expand relative `android:name=".X"` to full original class names, append `.clone` to `package` and every `android:authorities`, and append ` Clone` to the app label.
-- Step 3: In a single `run_termux` call, run `apktool b decompiled_clone -o clone_unsigned.apk`, create `clone_debug.jks` if missing, sign into `final_clone_signed.apk` with `apksigner`, verify with `apksigner verify`, and finish.
+- Step 2: Patch `decompiled_clone/AndroidManifest.xml`: expand relative `android:name=".X"` to full original class names, append `.clone` to `package` and every `android:authorities`, and append ` Clone` to the app label.
+- Step 3: Run `bash /storage/emulated/0/.ggcode_tools/apkbuild.sh decompiled_clone final_clone_signed.apk <new_clone_package>` via `run_termux` to sanitize, strip splits, compile, 4-byte align, sign, and verify in one shot.
             """.trimIndent(),
             enabled = false,
         ),

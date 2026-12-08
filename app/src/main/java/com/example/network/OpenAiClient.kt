@@ -634,6 +634,7 @@ class OpenAiClient {
             appendLine("Active Local Workspace Path: $projectPath")
             appendLine("You have built-in workspace tools: list_files, read_file, write_file, patch_file, inspect_archive, and run_termux.")
             appendLine("Always inspect existing files before modifying them, use patch_file for targeted edits, and do NOT re-read files already marked UNCHANGED in read memory.")
+            appendLine("Built-in APK Toolkit is pre-installed at /storage/emulated/0/.ggcode_tools/ (apkbuild.sh, zipalign_py.py, sanitize_res.py, strip_split_attrs.py, check_apk.py). Note: Termux has no native zipalign binary and requires --aapt /data/data/com.termux/files/usr/bin/aapt2; use 'bash /storage/emulated/0/.ggcode_tools/apkbuild.sh <decompiled_dir> <final_signed.apk> <expected_package>' to sanitize, strip App-Bundle splits, compile, 4-byte align, sign, and verify in one shot.")
             val readMemorySummary = AgentFileTools.buildReadMemoryPromptSummary(projectPath)
             if (readMemorySummary.isNotBlank()) {
                 appendLine()
