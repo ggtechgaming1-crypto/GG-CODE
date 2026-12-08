@@ -299,6 +299,8 @@ fun GGCodeApp(
                                 viewModel.togglePermissionRule(id, enabled)
                             },
                             onDeletePermissionRule = { viewModel.deletePermissionRule(it) },
+                            onClearExtraPermissionRules = { viewModel.clearExtraPermissionRules() },
+                            onResetDefaultPermissionRules = { viewModel.resetDefaultPermissionRules() },
                             onSaveSkill = { viewModel.addOrUpdateSkill(it) },
                             onToggleSkill = { id, enabled -> viewModel.toggleSkill(id, enabled) },
                             onDeleteSkill = { viewModel.deleteSkill(it) },

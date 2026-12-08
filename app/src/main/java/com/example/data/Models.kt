@@ -303,5 +303,93 @@ Autonomous Execution Rule (`run_termux`):
             instructions = "Write idiomatic, null-safe Kotlin. Prefer immutable data classes, StateFlow, Jetpack Compose Material 3, and concise, readable functions without placeholders.",
             enabled = true,
         ),
+        Skill(
+            id = "skill_app_builder_signer",
+            name = "App Builder & APK Signer",
+            description = "Code an app, compile it, sign the APK, and deliver an install-ready build",
+            instructions = """
+STRICT WORKFLOW — App Builder & APK Signer:
+- Your ONLY job when this skill is enabled is to write complete, clean app code, compile it, sign the APK, and verify it inside the active workspace.
+- Do NOT drift into unrelated reverse-engineering or long read-only scanning loops.
+- Step 1: Quickly check existing workspace structure with `list_files` (max 1–2 inspection calls).
+- Step 2: Create or update complete source files with `write_file` / `patch_file` without placeholders or TODOs.
+- Step 3: Build/compile using `run_termux`, create a workspace debug keystore with `keytool` if missing, sign with `apksigner sign`, and verify with `apksigner verify`.
+- Step 4: If compilation fails, fix the exact compiler error (max 2 retries) and deliver the final signed APK path for Install & Test.
+            """.trimIndent(),
+            enabled = false,
+        ),
+        Skill(
+            id = "skill_rea_deep_report",
+            name = "REA Deep Report (.txt)",
+            description = "Reverse-engineer an APK and save all extracted details into a clean .txt file",
+            instructions = """
+STRICT WORKFLOW — REA Deep Report (.txt):
+- Work strictly inside the active workspace. Do NOT modify, patch, or recompile the APK.
+- Step 1: Locate the `.apk` file with `list_files` and inspect it with `inspect_archive` (and `apktool d <apk> -o rea_inspected -f` via `run_termux` if deep manifest/smali detail is needed).
+- Step 2: Extract complete technical details: package name, versionName/versionCode, minSdk/targetSdk, launcher activity, permissions, activities/services/receivers/providers, Ad SDKs/trackers, native `.so` libraries, assets, and key entry points.
+- Step 3: Save the full, clearly structured report into `rea_report.txt` inside the workspace using `write_file`.
+- Step 4: Stop immediately after saving `rea_report.txt` and give the user a short summary with the saved file path.
+            """.trimIndent(),
+            enabled = false,
+        ),
+        Skill(
+            id = "skill_ad_remover_clone",
+            name = "Ad Remover Clone",
+            description = "Reverse-engineer APK, extract details, build a side-by-side clone, and safely remove ads",
+            instructions = """
+STRICT ANTI-LOOP WORKFLOW — Ad Remover Clone:
+- Work strictly inside the active workspace. Never access external storage folders.
+- Limit inspection/scanning to a maximum of 2–3 commands; do NOT re-read unchanged files.
+- Step 1: Find the `.apk` with `list_files`, extract key package/ad-SDK details (save brief notes to `ad_clone_report.txt`), and decompile with `apktool d <apk> -o decompiled_clone -f`.
+- Step 2 (Safe Clone Patch in `AndroidManifest.xml`):
+  1) Expand any relative `android:name=".Something"` to its full original package class name first (prevents `ClassNotFoundException`).
+  2) Append `.clone` to `package="..."` and to ALL `android:authorities="..."` (prevents `INSTALL_FAILED_CONFLICTING_PROVIDER`).
+  3) Append ` Clone` to the visible app label.
+- Step 3 (Safe Ad Removal — NEVER delete entire `smali/` or `res/` folders):
+  1) Cleanly remove/disable Ad SDK `<activity>`, `<service>`, `<receiver>`, `<provider>`, and ad `<meta-data>` entries (AdMob, AppLovin, Meta Audience Network, Unity Ads, IronSource, AppMetrica) from `AndroidManifest.xml`, keeping core launcher and FileProvider intact.
+  2) Only if an ad-init or ad-show call directly blocks launch, patch just those 1–2 smali methods with clean `return-void`.
+- Step 4 (Single-Shot Build & Sign): Run one chained `run_termux` command: `apktool b decompiled_clone -o clone_unsigned.apk` (never use `--use-aapt2` on apktool 3.x) -> `keytool` (create `clone_debug.jks` if missing) -> `apksigner sign --out final_adfree_clone_signed.apk` -> `apksigner verify`.
+- If `apktool b` fails, fix only the exact failing line (max 2 retries) and deliver `final_adfree_clone_signed.apk`.
+            """.trimIndent(),
+            enabled = false,
+        ),
+        Skill(
+            id = "skill_safe_clone_only",
+            name = "Safe Clone Only",
+            description = "Create a clean, crash-free side-by-side clone APK without modifying ads or extra code",
+            instructions = """
+STRICT ANTI-LOOP WORKFLOW — Safe Clone Only:
+- Work strictly inside the active workspace. Do NOT scan unrelated smali files or touch ads/app logic.
+- Step 1: Find the `.apk` with `list_files` and decompile with `apktool d <apk> -o decompiled_clone -f`.
+- Step 2: Patch `decompiled_clone/AndroidManifest.xml` cleanly: expand relative `android:name=".X"` to full original class names, append `.clone` to `package` and every `android:authorities`, and append ` Clone` to the app label.
+- Step 3: In a single `run_termux` call, run `apktool b decompiled_clone -o clone_unsigned.apk`, create `clone_debug.jks` if missing, sign into `final_clone_signed.apk` with `apksigner`, verify with `apksigner verify`, and finish.
+            """.trimIndent(),
+            enabled = false,
+        ),
+        Skill(
+            id = "skill_apk_fix_recompile",
+            name = "APK Fix & Recompile",
+            description = "Fix build or crash errors in an existing decompiled APK folder, then compile and sign directly",
+            instructions = """
+STRICT WORKFLOW — APK Fix & Recompile:
+- If a decompiled apktool folder (`apktool.yml` + `AndroidManifest.xml`) already exists in the workspace, do NOT decompile again.
+- Inspect only the exact error message or target file causing the build/runtime failure, apply a minimal targeted fix with `patch_file`, then immediately run `apktool b` (never pass `--use-aapt2` on apktool 3.x), sign with `apksigner`, verify, and deliver the signed APK.
+            """.trimIndent(),
+            enabled = false,
+        ),
+        Skill(
+            id = "skill_offline_privacy_mod",
+            name = "Offline & Privacy Mod",
+            description = "Build a side-by-side clone with internet and background tracking permissions safely disabled",
+            instructions = """
+STRICT ANTI-LOOP WORKFLOW — Offline & Privacy Mod:
+- Work strictly inside the active workspace. Max 2–3 inspection calls before patching.
+- Step 1: Decompile the workspace `.apk` with `apktool d <apk> -o decompiled_offline -f`.
+- Step 2: In `AndroidManifest.xml`, expand relative `android:name=".X"` names, append `.offline` to `package` and all `android:authorities`, and append ` Offline` to app label.
+- Step 3: Remove `android.permission.INTERNET`, `ACCESS_NETWORK_STATE`, `AD_ID`, and analytics/tracker receivers or services from `AndroidManifest.xml`. Never delete entire `res/` or `smali/` folders. Patch only 1–2 startup network-gate methods if they block offline launch.
+- Step 4: Compile with `apktool b`, sign with `keytool` + `apksigner` into `final_offline_clone_signed.apk`, verify with `apksigner verify`, and finish.
+            """.trimIndent(),
+            enabled = false,
+        ),
     )
 }

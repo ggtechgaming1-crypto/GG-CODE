@@ -917,11 +917,39 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
 
     fun addOrUpdatePermissionRule(rule: PermissionRule) {
         val current = _uiState.value.permissionRules
-        val updated = if (current.any { it.id == rule.id }) {
-            current.map { if (it.id == rule.id) rule else it }
-        } else {
-            current + rule
+        val normTool = rule.toolName.trim()
+        val normPath = rule.pathPattern.trim().ifBlank { "*" }
+        val normalized = rule.copy(toolName = normTool, pathPattern = normPath)
+        val matchIdx = current.indexOfFirst {
+            it.id == normalized.id ||
+                (it.toolName.equals(normTool, ignoreCase = true) && it.pathPattern.trim() == normPath)
         }
+        val updated = if (matchIdx >= 0) {
+            current.mapIndexed { idx, existing ->
+                if (idx == matchIdx) normalized.copy(id = existing.id) else existing
+            }
+        } else {
+            current + normalized
+        }
+        storage.savePermissionRules(updated)
+        _uiState.update { it.copy(permissionRules = updated) }
+    }
+
+    fun clearExtraPermissionRules() {
+        val current = _uiState.value.permissionRules
+        val updated = DefaultData.defaultPermissionRules().map { def ->
+            val existing = current.firstOrNull {
+                it.id == def.id ||
+                    (it.toolName.equals(def.toolName, ignoreCase = true) && it.pathPattern.trim() == def.pathPattern.trim())
+            }
+            if (existing != null) def.copy(enabled = existing.enabled, action = existing.action) else def
+        }
+        storage.savePermissionRules(updated)
+        _uiState.update { it.copy(permissionRules = updated) }
+    }
+
+    fun resetDefaultPermissionRules() {
+        val updated = DefaultData.defaultPermissionRules()
         storage.savePermissionRules(updated)
         _uiState.update { it.copy(permissionRules = updated) }
     }

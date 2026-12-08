@@ -100,6 +100,15 @@ import com.example.ui.theme.CodeTextStyle
 import com.example.ui.theme.GGCodeTheme
 import com.example.ui.theme.ThemeMode
 import com.example.viewmodel.GGCodeUiState
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.example.data.DefaultData
+import com.example.data.PermissionAction
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -126,6 +135,8 @@ fun SettingsScreen(
     onAddPermissionRule: (PermissionRule) -> Unit,
     onTogglePermissionRule: (String, Boolean) -> Unit,
     onDeletePermissionRule: (String) -> Unit,
+    onClearExtraPermissionRules: () -> Unit = {},
+    onResetDefaultPermissionRules: () -> Unit = {},
     onSaveSkill: (Skill) -> Unit,
     onToggleSkill: (String, Boolean) -> Unit,
     onDeleteSkill: (String) -> Unit,
@@ -155,6 +166,7 @@ fun SettingsScreen(
     var editingMcp by remember { mutableStateOf<McpServerConfig?>(null) }
 
     var showRuleDialog by remember { mutableStateOf(false) }
+    var showRulesManager by remember { mutableStateOf(false) }
     var showLogs by remember { mutableStateOf(false) }
 
     val engineCfg = uiState.settings.localEngineConfig
@@ -491,9 +503,18 @@ fun SettingsScreen(
 
                 // 4. AGENT APPROVAL & PERMISSION RULES
                 item(key = "section_permissions") {
+                    val defaultRuleIds = remember {
+                        DefaultData.defaultPermissionRules().map { it.id }.toSet()
+                    }
+                    val totalRules = uiState.permissionRules.size
+                    val allowCount = uiState.permissionRules.count { it.action == PermissionAction.ALLOW }
+                    val askCount = uiState.permissionRules.count { it.action == PermissionAction.ASK }
+                    val denyCount = uiState.permissionRules.count { it.action == PermissionAction.DENY }
+                    val extraCount = uiState.permissionRules.count { it.id !in defaultRuleIds }
+
                     SettingsSectionCard(
                         title = "Agent Approval & Rules",
-                        subtitle = "Control automatic approvals and tool path rules for AI actions",
+                        subtitle = "Manage approvals in a dedicated rules screen to keep Settings clean",
                         icon = Icons.Outlined.Security,
                     ) {
                         SettingsSwitchRow(
@@ -504,52 +525,53 @@ fun SettingsScreen(
                             tag = "auto_approve_switch",
                         )
 
+                        HorizontalDivider()
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(
-                                text = "Permission Rules (${uiState.permissionRules.size})",
-                                style = MaterialTheme.typography.titleSmall,
-                            )
-                            TextButton(
-                                onClick = { showRuleDialog = true },
-                                modifier = Modifier.testTag("add_permission_rule_button"),
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Saved Permission Rules ($totalRules)",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = scheme.onSurface,
+                                )
+                                Text(
+                                    text = "$allowCount Allow · $askCount Ask · $denyCount Deny · $extraCount Extra",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = scheme.onSurfaceVariant,
+                                )
+                            }
+                            FilledTonalButton(
+                                onClick = { showRulesManager = true },
+                                modifier = Modifier.testTag("manage_permission_rules_button"),
                             ) {
-                                Text("+ Add Rule")
+                                Text("Manage Rules")
                             }
                         }
 
-                        uiState.permissionRules.forEach { rule ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = { showRuleDialog = true },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("add_permission_rule_button"),
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "${rule.toolName} · ${rule.pathPattern}",
-                                        style = CodeLabelStyle,
-                                        color = scheme.onSurface,
-                                    )
-                                    Text(
-                                        text = rule.action.label,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = scheme.primary,
-                                    )
-                                }
-                                Switch(
-                                    checked = rule.enabled,
-                                    onCheckedChange = { onTogglePermissionRule(rule.id, it) },
-                                )
-                                IconButton(onClick = { onDeletePermissionRule(rule.id) }) {
-                                    Icon(
-                                        Icons.Outlined.DeleteOutline,
-                                        contentDescription = "Delete rule",
-                                        tint = scheme.onSurfaceVariant,
-                                    )
-                                }
+                                Text("+ Add Rule")
+                            }
+                            OutlinedButton(
+                                onClick = onClearExtraPermissionRules,
+                                enabled = extraCount > 0,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("clear_extra_rules_button"),
+                            ) {
+                                Text("Clear Extra ($extraCount)")
                             }
                         }
                     }
@@ -828,6 +850,18 @@ fun SettingsScreen(
                 showMcpDialog = false
                 onSaveMcpServer(it)
             },
+        )
+    }
+
+    if (showRulesManager) {
+        PermissionRulesManagerDialog(
+            rules = uiState.permissionRules,
+            onDismiss = { showRulesManager = false },
+            onAddRuleClick = { showRuleDialog = true },
+            onToggleRule = onTogglePermissionRule,
+            onDeleteRule = onDeletePermissionRule,
+            onClearExtraRules = onClearExtraPermissionRules,
+            onResetDefaultRules = onResetDefaultPermissionRules,
         )
     }
 
@@ -1132,4 +1166,243 @@ private fun openNotificationSettings(context: Context) {
         putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
     }
     runCatching { context.startActivity(intent) }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PermissionRulesManagerDialog(
+    rules: List<PermissionRule>,
+    onDismiss: () -> Unit,
+    onAddRuleClick: () -> Unit,
+    onToggleRule: (String, Boolean) -> Unit,
+    onDeleteRule: (String) -> Unit,
+    onClearExtraRules: () -> Unit,
+    onResetDefaultRules: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val defaultRuleIds = remember { DefaultData.defaultPermissionRules().map { it.id }.toSet() }
+    var searchQuery by remember { mutableStateOf("") }
+    var selectedTab by remember { mutableStateOf("ALL") }
+
+    val extraCount = rules.count { it.id !in defaultRuleIds }
+    val filteredRules = remember(rules, searchQuery, selectedTab) {
+        val q = searchQuery.trim().lowercase()
+        rules.filter { rule ->
+            val matchesTab = when (selectedTab) {
+                "ALLOW" -> rule.action == PermissionAction.ALLOW
+                "ASK" -> rule.action == PermissionAction.ASK
+                "DENY" -> rule.action == PermissionAction.DENY
+                "TERMUX" -> rule.toolName.contains("termux", ignoreCase = true)
+                "FILES" -> rule.toolName.contains("file", ignoreCase = true) ||
+                    rule.toolName.contains("archive", ignoreCase = true)
+                "EXTRA" -> rule.id !in defaultRuleIds
+                else -> true
+            }
+            val matchesQuery = q.isEmpty() ||
+                rule.toolName.lowercase().contains(q) ||
+                rule.pathPattern.lowercase().contains(q) ||
+                rule.action.label.lowercase().contains(q)
+            matchesTab && matchesQuery
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = scheme.background,
+        ) {
+            Scaffold(
+                topBar = {
+                    TopAppBar(
+                        title = { Text("Permission Rules (${rules.size})") },
+                        navigationIcon = {
+                            IconButton(onClick = onDismiss) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Back",
+                                )
+                            }
+                        },
+                        actions = {
+                            TextButton(onClick = onAddRuleClick) {
+                                Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Add")
+                            }
+                        },
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = scheme.surface,
+                        ),
+                    )
+                },
+            ) { innerPadding ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        placeholder = { Text("Search tool or path pattern...") },
+                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                        trailingIcon = {
+                            if (searchQuery.isNotEmpty()) {
+                                IconButton(onClick = { searchQuery = "" }) {
+                                    Icon(Icons.Filled.Close, contentDescription = "Clear search")
+                                }
+                            }
+                        },
+                    )
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        val tabs = listOf(
+                            "ALL" to "All (${rules.size})",
+                            "EXTRA" to "Extra ($extraCount)",
+                            "TERMUX" to "Termux",
+                            "FILES" to "Files",
+                            "ALLOW" to "Allow",
+                            "ASK" to "Ask",
+                            "DENY" to "Deny",
+                        )
+                        tabs.forEach { (key, label) ->
+                            FilterChip(
+                                selected = selectedTab == key,
+                                onClick = { selectedTab = key },
+                                label = { Text(label) },
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FilledTonalButton(
+                            onClick = onClearExtraRules,
+                            enabled = extraCount > 0,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(Icons.Outlined.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Clear Extra ($extraCount)", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        OutlinedButton(
+                            onClick = onResetDefaultRules,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Reset Defaults", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+
+                    if (filteredRules.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "No matching permission rules.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = scheme.onSurfaceVariant,
+                            )
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            contentPadding = PaddingValues(bottom = 24.dp),
+                        ) {
+                            items(filteredRules, key = { it.id }) { rule ->
+                                val isExtra = rule.id !in defaultRuleIds
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = MaterialTheme.shapes.medium,
+                                    color = scheme.surfaceVariant.copy(alpha = 0.45f),
+                                    border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.5f)),
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Column(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .padding(end = 8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                                        ) {
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Text(
+                                                    text = rule.toolName,
+                                                    style = CodeLabelStyle,
+                                                    color = scheme.onSurface,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Text(
+                                                    text = rule.action.label,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = when (rule.action) {
+                                                        PermissionAction.ALLOW -> scheme.primary
+                                                        PermissionAction.DENY -> scheme.error
+                                                        PermissionAction.ASK -> scheme.tertiary
+                                                    },
+                                                )
+                                                Text(
+                                                    text = if (isExtra) "• Extra" else "• Core",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = scheme.onSurfaceVariant,
+                                                )
+                                            }
+                                            Text(
+                                                text = rule.pathPattern,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = scheme.onSurfaceVariant,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        Switch(
+                                            checked = rule.enabled,
+                                            onCheckedChange = { onToggleRule(rule.id, it) },
+                                        )
+                                        IconButton(onClick = { onDeleteRule(rule.id) }) {
+                                            Icon(
+                                                Icons.Outlined.DeleteOutline,
+                                                contentDescription = "Delete rule",
+                                                tint = scheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

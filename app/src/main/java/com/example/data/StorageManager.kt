@@ -25,6 +25,56 @@ class StorageManager(private val context: Context) {
 
     init {
         migrateBuiltInReaDefaults()
+        migrateBuiltInSkillsAndRulesV4()
+    }
+
+    private fun migrateBuiltInSkillsAndRulesV4() {
+        if (prefs.getBoolean("ggcode_skills_rules_migrated_v4", false)) return
+
+        val currentSkills = runCatching {
+            val raw = prefs.getString(KEY_SKILLS, null)
+            if (raw.isNullOrBlank()) {
+                DefaultData.defaultSkills()
+            } else {
+                val type = object : TypeToken<List<Skill>>() {}.type
+                val list = gson.fromJson<List<Skill>>(raw, type).orEmpty().filterNotNull().toMutableList()
+                DefaultData.defaultSkills().forEach { defSkill ->
+                    val existingIdx = list.indexOfFirst { it.id == defSkill.id }
+                    if (existingIdx >= 0) {
+                        list[existingIdx] = defSkill.copy(enabled = list[existingIdx].enabled)
+                    } else {
+                        list.add(defSkill)
+                    }
+                }
+                list
+            }
+        }.getOrElse { DefaultData.defaultSkills() }
+        saveSkills(currentSkills)
+
+        val dedupedRules = runCatching {
+            val raw = prefs.getString(KEY_PERMISSION_RULES, null)
+            if (raw.isNullOrBlank()) {
+                DefaultData.defaultPermissionRules()
+            } else {
+                val type = object : TypeToken<List<PermissionRule>>() {}.type
+                val list = gson.fromJson<List<PermissionRule>>(raw, type).orEmpty().filterNotNull()
+                val seen = LinkedHashMap<String, PermissionRule>()
+                list.forEach { rule ->
+                    val key = "${rule.toolName.trim().lowercase(Locale.US)}::${rule.pathPattern.trim()}"
+                    seen[key] = rule
+                }
+                DefaultData.defaultPermissionRules().forEach { defRule ->
+                    val key = "${defRule.toolName.trim().lowercase(Locale.US)}::${defRule.pathPattern.trim()}"
+                    if (!seen.containsKey(key)) {
+                        seen[key] = defRule
+                    }
+                }
+                seen.values.toList()
+            }
+        }.getOrElse { DefaultData.defaultPermissionRules() }
+        savePermissionRules(dedupedRules)
+
+        prefs.edit().putBoolean("ggcode_skills_rules_migrated_v4", true).apply()
     }
 
     private fun migrateBuiltInReaDefaults() {
