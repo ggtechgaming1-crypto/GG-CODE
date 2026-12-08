@@ -349,7 +349,7 @@ STRICT ANTI-LOOP WORKFLOW — Ad Remover Clone:
   2) Search smali for central entitlement methods (`isPremium`, `isAdFree`, `isPro`, `hasPurchased`, or `premiumhelper` boolean getters) and patch them to return `true` (`const/4 v0, 0x1` / `return v0`) so the app disables all ads cleanly without crashing.
 - Step 4 (One-Shot Build, Align, Sign & Verify):
   Run `bash /storage/emulated/0/.ggcode_tools/apkbuild.sh decompiled_clone final_adfree_clone_signed.apk <new_clone_package>` via `run_termux`.
-  This pre-built script automatically fixes `$` resource names, strips App-Bundle `requiredSplitTypes`/`splitTypes`, compiles with `--aapt /data/data/com.termux/files/usr/bin/aapt2`, runs 4-byte `zipalign_py.py`, signs with `apksigner`, and runs `check_apk.py` verification.
+  This pre-built script automatically fixes dollar-prefixed resource names, strips App-Bundle `requiredSplitTypes`/`splitTypes`, compiles with `--aapt /data/data/com.termux/files/usr/bin/aapt2`, runs 4-byte `zipalign_py.py`, signs with `apksigner`, and runs `check_apk.py` verification.
             """.trimIndent(),
             enabled = false,
         ),
