@@ -649,6 +649,9 @@ class OpenAiClient {
             addProperty("model", modelId)
             add("messages", messagesArray)
             addProperty("stream", true)
+            if (!isLocalOffline) {
+                add("stream_options", JsonObject().apply { addProperty("include_usage", true) })
+            }
             if (includeTools) {
                 add("tools", AgentFileTools.toolDefinitionsJson())
                 addProperty("tool_choice", "auto")

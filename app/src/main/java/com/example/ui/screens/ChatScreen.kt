@@ -1742,7 +1742,7 @@ private fun LiveStreamMonitorCard(
     val extended = GGCodeTheme.extendedColors
     var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
 
-    LaunchedEffect(startedAtMs, lastActivityMs) {
+    LaunchedEffect(startedAtMs) {
         while (true) {
             delay(1000L)
             nowMs = System.currentTimeMillis()
@@ -1753,12 +1753,12 @@ private fun LiveStreamMonitorCard(
     val safeLast = if (lastActivityMs > 0L) lastActivityMs else safeStart
     val elapsedSec = ((nowMs - safeStart) / 1000L).coerceAtLeast(1L)
     val idleSec = ((nowMs - safeLast) / 1000L).coerceAtLeast(0L)
-    val runningTool = toolCalls.lastOrNull { it.status == ToolCallStatus.RUNNING }
+    val runningTool = toolCalls.lastOrNull { it.status == ToolCallStatus.APPROVED }
     val isStalled = idleSec >= 8L && runningTool == null
     val tokPerSec = if (liveTokens > 0) (liveTokens.toFloat() / elapsedSec.toFloat()) else 0f
 
     val previewSource = when {
-        runningTool != null && runningTool.progressOutput.isNotBlank() -> runningTool.progressOutput
+        runningTool != null -> "Running tool: ${runningTool.name}..."
         contentTail.isNotBlank() -> contentTail
         thinkingTail.isNotBlank() -> thinkingTail
         else -> ""

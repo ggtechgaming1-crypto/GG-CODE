@@ -257,9 +257,11 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
                     val iconBytes = Base64.decode(att.base64Data, Base64.DEFAULT)
                     val rootDir = File(session.projectPath).apply { mkdirs() }
                     File(rootDir, "ic_launcher.png").writeBytes(iconBytes)
-                    val resDrawable = File(rootDir, "res/drawable")
-                    if (resDrawable.isDirectory) {
-                        File(resDrawable, "ic_launcher.png").writeBytes(iconBytes)
+                    listOf("res/drawable", "app/src/main/res/drawable").forEach { rel ->
+                        val dir = File(rootDir, rel)
+                        if (dir.isDirectory) {
+                            File(dir, "ic_launcher.png").writeBytes(iconBytes)
+                        }
                     }
                     true
                 }.getOrDefault(false)
@@ -743,6 +745,10 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update {
                     it.copy(
                         isGenerating = false,
+                        liveStreamStatus = "",
+                        liveStreamTokens = 0,
+                        streamStartedAtMs = 0L,
+                        lastStreamActivityMs = 0L,
                         pendingToolApproval = null,
                     )
                 }
@@ -803,7 +809,11 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
         generationJob?.cancel()
         generationJob = null
         _uiState.value.activeSessionId?.let { finalizeAnyStreamingMessages(it) }
-        _uiState.update { it.copy(isGenerating = false, pendingToolApproval = null) }
+        _uiState.update { it.copy(isGenerating = false,
+                        liveStreamStatus = "",
+                        liveStreamTokens = 0,
+                        streamStartedAtMs = 0L,
+                        lastStreamActivityMs = 0L, pendingToolApproval = null) }
                 _uiState.value.activeSessionId?.let { speakLatestAssistantMessage(it) }
     }
 
