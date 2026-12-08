@@ -307,7 +307,16 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update { it.copy(isGenerating = true, lastProviderNotice = null) }
 
             try {
-                for (turn in 0 until MAX_AGENT_TURNS) {
+                val initSnapshot = _uiState.value
+                val initSession = initSnapshot.sessions.firstOrNull { it.id == sessionId }
+                val initProvider = initSession?.let { resolveSessionProvider(it, initSnapshot.providers) }
+                val maxTurns = if (initProvider?.isLocalOffline == true) {
+                    MAX_OFFLINE_AGENT_TURNS
+                } else {
+                    MAX_ONLINE_AGENT_TURNS
+                }
+                var finishedNaturally = false
+                for (turn in 0 until maxTurns) {
                     val snapshot = _uiState.value
                     val currentSession = snapshot.sessions.firstOrNull { it.id == sessionId } ?: break
 
@@ -321,6 +330,7 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
                                 isError = true,
                             ),
                         )
+                        finishedNaturally = true
                         break
                     }
 
@@ -410,7 +420,10 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
                         }
                     }
 
-                    if (receivedToolCalls.isEmpty()) break
+                    if (receivedToolCalls.isEmpty()) {
+                        finishedNaturally = true
+                        break
+                    }
 
                     val processedCalls = mutableListOf<AgentToolCall>()
                     var repeatedCallCount = 0
@@ -535,8 +548,19 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
                         )
                     }
                     if (repeatedCallCount > 0 && repeatedCallCount == receivedToolCalls.size) {
+                        finishedNaturally = true
                         break
                     }
+                }
+                if (!finishedNaturally) {
+                    appendMessage(
+                        sessionId,
+                        ChatMessage(
+                            role = MessageRole.ASSISTANT,
+                            content = "Reached the automatic step limit ($maxTurns steps). Send \"continue\" to finish the remaining steps.",
+                            timestamp = System.currentTimeMillis(),
+                        ),
+                    )
                 }
             } catch (_: CancellationException) {
                 finalizeAnyStreamingMessages(sessionId)
@@ -1081,6 +1105,7 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     companion object {
-        private const val MAX_AGENT_TURNS = 8
+        private const val MAX_ONLINE_AGENT_TURNS = 25
+        private const val MAX_OFFLINE_AGENT_TURNS = 12
     }
 }
