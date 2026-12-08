@@ -632,8 +632,13 @@ class OpenAiClient {
         }
         if (projectPath.isNotBlank()) {
             appendLine("Active Local Workspace Path: $projectPath")
-            appendLine("You have built-in workspace tools: list_files, read_file, and write_file.")
-            appendLine("Always inspect existing files before modifying them, and use relative paths inside the workspace.")
+            appendLine("You have built-in workspace tools: list_files, read_file, write_file, patch_file, inspect_archive, and run_termux.")
+            appendLine("Always inspect existing files before modifying them, use patch_file for targeted edits, and do NOT re-read files already marked UNCHANGED in read memory.")
+            val readMemorySummary = AgentFileTools.buildReadMemoryPromptSummary(projectPath)
+            if (readMemorySummary.isNotBlank()) {
+                appendLine()
+                appendLine(readMemorySummary)
+            }
         }
 
         when (reasoningEffort) {

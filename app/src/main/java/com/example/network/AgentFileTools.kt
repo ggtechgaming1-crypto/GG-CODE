@@ -103,6 +103,13 @@ object AgentFileTools {
                                 addProperty("description", "Optional 1-indexed end line (inclusive).")
                             },
                         )
+                                            add(
+                            "force_refresh",
+                            JsonObject().apply {
+                                addProperty("type", "boolean")
+                                addProperty("description", "Optional: set true only if you strictly need to re-read an unchanged file.")
+                            },
+                        )
                     },
                     required = listOf("path"),
                 ),
@@ -442,6 +449,7 @@ object AgentFileTools {
         argumentsJson: String,
         context: Context? = null,
         onProgress: ((String) -> Unit)? = null,
+        sessionKey: String = "",
     ): Result<String> = runCatching {
         val args = runCatching {
             JsonParser.parseString(argumentsJson).asJsonObject
@@ -455,11 +463,11 @@ object AgentFileTools {
                 listFiles(projectRoot, subPath, maxDepth.coerceIn(1, 6)).getOrThrow()
             }
             TOOL_READ_FILE -> {
-                require(projectRoot.isNotBlank()) { "No local project folder is configured for this session." }
                 val path = args.get("path")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
                 val startLine = args.get("start_line")?.takeIf { !it.isJsonNull }?.asInt
                 val endLine = args.get("end_line")?.takeIf { !it.isJsonNull }?.asInt
-                readFile(projectRoot, path, startLine, endLine).getOrThrow()
+                val forceRefresh = args.get("force_refresh")?.takeIf { !it.isJsonNull }?.asBoolean ?: false
+                readFile(projectRoot, path, startLine, endLine, forceRefresh, sessionKey).getOrThrow()
             }
             TOOL_WRITE_FILE -> {
                 require(projectRoot.isNotBlank()) { "No local project folder is configured for this session." }
@@ -549,6 +557,7 @@ object AgentFileTools {
             content.replaceFirst(oldText, newText)
         }
         target.writeText(updated, Charsets.UTF_8)
+        refreshSavedFileMemory(projectRoot, cleanedRel, target)
         "Patched $relativePath successfully ($count replacement(s), ${updated.length} chars)."
     }
 
@@ -1169,34 +1178,249 @@ object AgentFileTools {
         }
     }
 
+    private data class SessionReadRecord(
+        val fingerprint: String,
+        val fullFileRead: Boolean,
+        val readRanges: MutableSet<String>,
+        val digest: String,
+        val totalLines: Int,
+        val fileSize: Long,
+    )
+
+    private val sessionReadCache = java.util.concurrent.ConcurrentHashMap<String, SessionReadRecord>()
+
+    private fun computeFileFingerprint(file: File): String {
+        val size = file.length()
+        val mtime = file.lastModified()
+        if (size > 1_048_576L) return "${size}_${mtime}"
+        val crc = java.util.zip.CRC32()
+        runCatching {
+            file.inputStream().use { input ->
+                val buf = ByteArray(8192)
+                while (true) {
+                    val read = input.read(buf)
+                    if (read <= 0) break
+                    crc.update(buf, 0, read)
+                }
+            }
+        }
+        return "${size}_${crc.value}"
+    }
+
+    private fun workspaceMemoryFile(projectRoot: String): File {
+        val canonical = runCatching { File(projectRoot).canonicalFile.path }.getOrDefault(projectRoot.trim())
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        val hash = md.digest(canonical.toByteArray(Charsets.UTF_8)).take(8).joinToString("") { "%02x".format(it) }
+        val dir = File("/storage/emulated/0/.ggcode_memory").apply { mkdirs() }
+        return File(dir, "mem_$hash.json")
+    }
+
+    private fun extractSmartFileDigest(relativePath: String, lines: List<String>): String {
+        if (lines.isEmpty()) return "(empty file)"
+        val lower = relativePath.lowercase(Locale.US)
+        val notes = mutableListOf<String>()
+
+        if (lower.endsWith("androidmanifest.xml")) {
+            val joined = lines.joinToString("\n")
+            Regex("""package="([^"]+)"""").find(joined)?.groupValues?.get(1)?.let { notes.add("package=$it") }
+            val auths = Regex("""android:authorities="([^"]+)"""").findAll(joined).map { it.groupValues[1] }.distinct().take(6).toList()
+            if (auths.isNotEmpty()) notes.add("authorities=${auths.joinToString(", ")}")
+            val labels = Regex("""android:label="([^"]+)"""").findAll(joined).map { it.groupValues[1] }.distinct().take(3).toList()
+            if (labels.isNotEmpty()) notes.add("labels=${labels.joinToString(", ")}")
+            val permCount = Regex("""<uses-permission\b""").findAll(joined).count()
+            notes.add("permissions=$permCount")
+        } else if (lower.endsWith("apktool.yml")) {
+            lines.filter {
+                val t = it.trim()
+                t.startsWith("versionCode") || t.startsWith("versionName") ||
+                    t.startsWith("targetSdkVersion") || t.startsWith("minSdkVersion") ||
+                    t.startsWith("renameManifestPackage") || t.startsWith("apkFileName")
+            }.take(6).forEach { notes.add(it.trim()) }
+        } else {
+            val declRegex = Regex("""^\s*(package |class |data class |object |interface |fun |suspend fun |def |function |\.class |<title>|applicationId\s*=|namespace\s*=)""")
+            lines.forEachIndexed { idx, line ->
+                if (notes.size < 8 && declRegex.containsMatchIn(line)) {
+                    notes.add("L${idx + 1}: ${line.trim().take(80)}")
+                }
+            }
+        }
+
+        if (notes.isEmpty()) {
+            lines.filter { it.isNotBlank() }.take(4).forEach { notes.add(it.trim().take(75)) }
+        }
+        return notes.joinToString(" | ").take(360)
+    }
+
+    private fun savePersistentReadEntry(
+        projectRoot: String,
+        cleanRel: String,
+        fingerprint: String,
+        totalLines: Int,
+        fileSize: Long,
+        digest: String,
+    ) {
+        runCatching {
+            val memFile = workspaceMemoryFile(projectRoot)
+            val rootObj = if (memFile.exists()) {
+                runCatching { JsonParser.parseString(memFile.readText(Charsets.UTF_8)).asJsonObject }
+                    .getOrElse { JsonObject() }
+            } else {
+                JsonObject()
+            }
+            val filesObj = rootObj.getAsJsonObject("files") ?: JsonObject().also { rootObj.add("files", it) }
+
+            val entry = JsonObject().apply {
+                addProperty("fingerprint", fingerprint)
+                addProperty("lines", totalLines)
+                addProperty("size", fileSize)
+                addProperty("digest", digest)
+                addProperty("savedAt", System.currentTimeMillis())
+            }
+            filesObj.add(cleanRel, entry)
+
+            // Keep latest 40 remembered files per workspace
+            val allEntries = filesObj.entrySet().toList()
+            if (allEntries.size > 40) {
+                val sortedOldest = allEntries.sortedBy {
+                    runCatching { it.value.asJsonObject.get("savedAt")?.asLong ?: 0L }.getOrDefault(0L)
+                }
+                sortedOldest.take(allEntries.size - 40).forEach { filesObj.remove(it.key) }
+            }
+
+            rootObj.addProperty("workspace", projectRoot)
+            rootObj.addProperty("updatedAt", System.currentTimeMillis())
+            memFile.writeText(rootObj.toString(), Charsets.UTF_8)
+        }
+    }
+
+    fun refreshSavedFileMemory(projectRoot: String, cleanRel: String, file: File) {
+        runCatching {
+            if (!file.exists() || !file.isFile) return
+            val lines = file.readLines(Charsets.UTF_8)
+            val fp = computeFileFingerprint(file)
+            val digest = extractSmartFileDigest(cleanRel, lines)
+            savePersistentReadEntry(projectRoot, cleanRel, fp, lines.size, file.length(), digest)
+        }
+    }
+
+    fun buildReadMemoryPromptSummary(projectRoot: String, maxEntries: Int = 15, maxChars: Int = 2400): String {
+        if (projectRoot.isBlank()) return ""
+        return runCatching {
+            val memFile = workspaceMemoryFile(projectRoot)
+            if (!memFile.exists()) return ""
+            val rootObj = JsonParser.parseString(memFile.readText(Charsets.UTF_8)).asJsonObject
+            val filesObj = rootObj.getAsJsonObject("files") ?: return ""
+            val rootDir = File(projectRoot).canonicalFile
+
+            val sorted = filesObj.entrySet()
+                .sortedByDescending {
+                    runCatching { it.value.asJsonObject.get("savedAt")?.asLong ?: 0L }.getOrDefault(0L)
+                }
+                .take(maxEntries)
+
+            val sb = StringBuilder()
+            var count = 0
+            for ((relPath, elem) in sorted) {
+                val obj = runCatching { elem.asJsonObject }.getOrNull() ?: continue
+                val file = File(rootDir, relPath)
+                if (!file.exists() || !file.isFile) continue
+
+                val savedFp = obj.get("fingerprint")?.asString.orEmpty()
+                val liveFp = computeFileFingerprint(file)
+                val status = if (savedFp == liveFp) "UNCHANGED" else "MODIFIED"
+                val lineCount = obj.get("lines")?.asInt ?: 0
+                val digest = obj.get("digest")?.asString.orEmpty()
+
+                val row = "- $relPath ($lineCount lines | $status): $digest\n"
+                if (sb.length + row.length > maxChars) break
+                sb.append(row)
+                count++
+            }
+            if (count == 0) "" else {
+                "[AUTO-SAVED WORKSPACE READ MEMORY]\n" +
+                    "Files already read and remembered for this workspace (do NOT re-read UNCHANGED files unless you need exact lines for patch_file):\n" +
+                    sb.toString().trimEnd()
+            }
+        }.getOrDefault("")
+    }
+
     fun readFile(
         projectRoot: String,
         relativePath: String,
         startLine: Int? = null,
         endLine: Int? = null,
+        forceRefresh: Boolean = false,
+        sessionKey: String = "",
     ): Result<String> = runCatching {
         require(relativePath.isNotBlank()) { "Missing required 'path' argument for read_file." }
         val file = resolveSafeFile(projectRoot, relativePath).getOrThrow()
         require(file.exists() && file.isFile) { "File not found: $relativePath" }
         require(file.canRead()) { "File is not readable (check All Files Access permission): $relativePath" }
 
+        val cleanRel = relativePath.trim().replace('\\', '/').trimStart('/')
+        val canonicalRoot = File(projectRoot).canonicalFile.path
+        val fingerprint = computeFileFingerprint(file)
+        val rangeKey = "${startLine ?: 1}:${endLine ?: -1}"
+        val cacheKey = "${sessionKey.ifBlank { "default" }}::$canonicalRoot::$cleanRel"
+
+        val cached = sessionReadCache[cacheKey]
+        if (!forceRefresh && cached != null && cached.fingerprint == fingerprint) {
+            val alreadyCovered = (startLine == null && endLine == null && cached.fullFileRead) ||
+                (rangeKey in cached.readRanges) ||
+                cached.fullFileRead
+            if (alreadyCovered) {
+                return@runCatching buildString {
+                    appendLine("[AUTO-MEMORY CACHE HIT: FILE UNCHANGED]")
+                    appendLine("File: $cleanRel (${cached.totalLines} lines, ${cached.fileSize} bytes)")
+                    appendLine("Status: Already read in this chat and NOT modified since last read.")
+                    appendLine("Remembered Notes: ${cached.digest}")
+                    appendLine("Action: Skip re-reading and proceed directly to patching/building. Pass force_refresh=true only if you strictly need raw lines again.")
+                }.trimEnd()
+            }
+        }
+
         val lines = file.readLines(Charsets.UTF_8)
-        if (lines.isEmpty()) return@runCatching "(File '$relativePath' is empty)"
+        if (lines.isEmpty()) {
+            savePersistentReadEntry(projectRoot, cleanRel, fingerprint, 0, file.length(), "(empty file)")
+            return@runCatching "(File '$relativePath' is empty)"
+        }
 
         val from = (startLine ?: 1).coerceIn(1, lines.size)
         val to = (endLine ?: lines.size).coerceIn(from, lines.size)
 
         val builder = StringBuilder()
         builder.appendLine("File: $relativePath (lines $from-$to of ${lines.size})")
+        var wasTruncated = false
         for (lineNum in from..to) {
             val lineText = "$lineNum | ${lines[lineNum - 1]}\n"
             if (builder.length + lineText.length > MAX_READ_CHARS) {
                 builder.append("... (truncated at $MAX_READ_CHARS characters; specify start_line/end_line to read more)")
+                wasTruncated = true
                 break
             }
             builder.append(lineText)
         }
-        builder.toString().trimEnd()
+
+        val digest = extractSmartFileDigest(cleanRel, lines)
+        val fullCovered = (from == 1 && to == lines.size && !wasTruncated)
+        val existingRanges = if (cached != null && cached.fingerprint == fingerprint) {
+            cached.readRanges
+        } else {
+            mutableSetOf()
+        }
+        existingRanges.add(rangeKey)
+
+        sessionReadCache[cacheKey] = SessionReadRecord(
+            fingerprint = fingerprint,
+            fullFileRead = fullCovered || (cached != null && cached.fingerprint == fingerprint && cached.fullFileRead),
+            readRanges = existingRanges,
+            digest = digest,
+            totalLines = lines.size,
+            fileSize = file.length(),
+        )
+        savePersistentReadEntry(projectRoot, cleanRel, fingerprint, lines.size, file.length(), digest)
+
+        builder.toString().trimEnd() + "\n[Auto-saved to read memory: unchanged re-reads will use cache]"
     }
 
     fun writeFile(

@@ -493,12 +493,14 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
                                     )
                                 }
 
+                                val sessionCacheKey = "${sessionId}_${latestSession.messages.firstOrNull()?.id ?: "new"}"
                                 val execResult = withContext(Dispatchers.IO) {
                                     AgentFileTools.executeTool(
                                         projectRoot = latestSession.projectPath,
                                         toolName = toolCall.name,
                                         argumentsJson = toolCall.argumentsJson,
                                         context = getApplication<Application>(),
+                                        sessionKey = sessionCacheKey,
                                         onProgress = { liveOut ->
                                             val compactOut = liveOut.takeLast(2500)
                                             updateMessage(sessionId, assistantId) { msg ->
