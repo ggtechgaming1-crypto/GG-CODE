@@ -156,7 +156,7 @@ data class AppSettings(
     val autoApproveAllPermissions: Boolean = false,
     val autoFallbackEnabled: Boolean = true,
     val defaultReasoningEffort: ReasoningEffort = ReasoningEffort.AUTO,
-    val localEngineConfig: LocalEngineConfig = LocalEngineConfig(,),
+    val localEngineConfig: LocalEngineConfig = LocalEngineConfig(),
     val lifetimeTokens: Long = 0L,
 )
 
