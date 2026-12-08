@@ -129,6 +129,8 @@ import androidx.compose.material.icons.outlined.Image
 import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.delay
 import com.example.data.AgentToolCall
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.filled.MoreVert
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -259,6 +261,7 @@ fun ChatScreen(
                         )
                     },
                 actions = {
+                    var showTopOverflowMenu by remember { mutableStateOf(false) }
                     if (!session?.projectPath.isNullOrBlank()) {
                         IconButton(
                             onClick = {
@@ -298,37 +301,70 @@ fun ChatScreen(
                                 contentDescription = "Project files",
                             )
                         }
+                    }
+                    Box {
                         IconButton(
-                            onClick = { showGitHubDialog = true },
-                            modifier = Modifier.testTag("github_upload_button"),
+                            onClick = { showTopOverflowMenu = true },
+                            modifier = Modifier.testTag("chat_more_options_button"),
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.CloudUpload,
-                                contentDescription = "Push to GitHub",
+                                imageVector = Icons.Filled.MoreVert,
+                                contentDescription = "More options",
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showTopOverflowMenu,
+                            onDismissRequest = { showTopOverflowMenu = false },
+                        ) {
+                            if (!session?.projectPath.isNullOrBlank()) {
+                                DropdownMenuItem(
+                                    text = { Text("Push to GitHub") },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Outlined.CloudUpload,
+                                            contentDescription = null,
+                                        )
+                                    },
+                                    onClick = {
+                                        showTopOverflowMenu = false
+                                        showGitHubDialog = true
+                                    },
+                                    modifier = Modifier.testTag("github_upload_button"),
+                                )
+                            }
+                            if (visibleMessages.isNotEmpty()) {
+                                DropdownMenuItem(
+                                    text = { Text("Clear conversation") },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Outlined.DeleteSweep,
+                                            contentDescription = null,
+                                        )
+                                    },
+                                    onClick = {
+                                        showTopOverflowMenu = false
+                                        onClearMessages()
+                                    },
+                                    modifier = Modifier.testTag("clear_chat_button"),
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = { Text("Settings") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Settings,
+                                        contentDescription = null,
+                                    )
+                                },
+                                onClick = {
+                                    showTopOverflowMenu = false
+                                    onOpenSettings()
+                                },
+                                modifier = Modifier.testTag("chat_settings_button"),
                             )
                         }
                     }
-                    if (visibleMessages.isNotEmpty()) {
-                        IconButton(
-                            onClick = onClearMessages,
-                            modifier = Modifier.testTag("clear_chat_button"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.DeleteSweep,
-                                contentDescription = "Clear conversation",
-                            )
-                        }
-                    }
-                        IconButton(
-                            onClick = onOpenSettings,
-                            modifier = Modifier.testTag("chat_settings_button"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Settings,
-                                contentDescription = "Open settings",
-                            )
-                        }
-                    },
+                },
                 )
                 // Layer 2: Full Model Name + Real-Time Token Monitor Strip
                 Surface(
@@ -593,62 +629,17 @@ fun ChatScreen(
                         }
                     }
 
-                    Row(
+                    val micPermissionLauncher = rememberLauncherForActivityResult(
+                        contract = ActivityResultContracts.RequestPermission(),
+                    ) { granted ->
+                        if (granted) {
+                            if (voiceState.isListening) onStopVoiceInput() else onStartVoiceInput()
+                        }
+                    }
+                    Column(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.Bottom,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        IconButton(
-                            onClick = { filePickerLauncher.launch(arrayOf("*/*")) },
-                            enabled = !isReadingAttachment && !uiState.isGenerating,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("attach_file_button"),
-                        ) {
-                            if (isReadingAttachment) {
-                                CircularProgressIndicator(
-                                    strokeWidth = 2.dp,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Outlined.AttachFile,
-                                    contentDescription = "Attach APK, photo, or file",
-                                    tint = scheme.primary,
-                                )
-                            }
-                        }
-
-                        val micPermissionLauncher = rememberLauncherForActivityResult(
-                            contract = ActivityResultContracts.RequestPermission()
-                        ) { granted ->
-                            if (granted) {
-                                if (voiceState.isListening) onStopVoiceInput() else onStartVoiceInput()
-                            }
-                        }
-
-                        IconButton(
-                            onClick = {
-                                if (voiceState.isListening) {
-                                    onStopVoiceInput()
-                                } else {
-                                    micPermissionLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
-                                }
-                            },
-                            enabled = !uiState.isGenerating,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("stt_mic_button"),
-                        ) {
-                            Icon(
-                                imageVector = if (voiceState.isListening) Icons.Rounded.Mic else Icons.Outlined.Mic,
-                                contentDescription = "Voice input (STT)",
-                                tint = if (voiceState.isListening) scheme.primary else scheme.onSurfaceVariant,
-                            )
-                        }
-
-                        
-
                         OutlinedTextField(
                             value = inputText,
                             onValueChange = { inputText = it },
@@ -658,47 +649,128 @@ fun ChatScreen(
                                     style = MaterialTheme.typography.bodyMedium,
                                 )
                             },
+                            shape = RoundedCornerShape(18.dp),
                             minLines = 1,
                             maxLines = 5,
                             modifier = Modifier
-                                .weight(1f)
+                                .fillMaxWidth()
                                 .testTag("chat_prompt_input"),
                         )
-
-                        if (uiState.isGenerating) {
-                            FilledIconButton(
-                                onClick = onStopGeneration,
-                                colors = IconButtonDefaults.filledIconButtonColors(
-                                    containerColor = scheme.errorContainer,
-                                    contentColor = scheme.onErrorContainer,
-                                ),
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .testTag("stop_generation_button"),
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Icon(Icons.Filled.Stop, contentDescription = "Stop generating")
-                            }
-                        } else {
-                            FilledIconButton(
-                                onClick = {
-                                    val prompt = inputText.trim()
-                                    val atts = pendingAttachments
-                                    if (prompt.isNotEmpty() || atts.isNotEmpty()) {
-                                        inputText = ""
-                                        pendingAttachments = emptyList()
-                                        onSendMessage(prompt, atts)
+                                Surface(
+                                    shape = CircleShape,
+                                    color = scheme.surfaceVariant.copy(alpha = 0.55f),
+                                ) {
+                                    IconButton(
+                                        onClick = { filePickerLauncher.launch(arrayOf("*/*")) },
+                                        enabled = !isReadingAttachment && !uiState.isGenerating,
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .testTag("attach_file_button"),
+                                    ) {
+                                        if (isReadingAttachment) {
+                                            CircularProgressIndicator(
+                                                strokeWidth = 2.dp,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.Outlined.AttachFile,
+                                                contentDescription = "Attach APK, photo, or file",
+                                                tint = scheme.primary,
+                                                modifier = Modifier.size(20.dp),
+                                            )
+                                        }
                                     }
-                                },
-                                enabled = (inputText.isNotBlank() || pendingAttachments.isNotEmpty()) && !isReadingAttachment,
-                                colors = IconButtonDefaults.filledIconButtonColors(
-                                    containerColor = scheme.primary,
-                                    contentColor = scheme.onPrimary,
-                                ),
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .testTag("send_prompt_button"),
-                            ) {
-                                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send prompt")
+                                }
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (voiceState.isListening) {
+                                        scheme.primaryContainer
+                                    } else {
+                                        scheme.surfaceVariant.copy(alpha = 0.55f)
+                                    },
+                                ) {
+                                    IconButton(
+                                        onClick = {
+                                            if (voiceState.isListening) {
+                                                onStopVoiceInput()
+                                            } else {
+                                                micPermissionLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
+                                            }
+                                        },
+                                        enabled = !uiState.isGenerating,
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .testTag("stt_mic_button"),
+                                    ) {
+                                        Icon(
+                                            imageVector = if (voiceState.isListening) Icons.Rounded.Mic else Icons.Outlined.Mic,
+                                            contentDescription = "Voice input (STT)",
+                                            tint = if (voiceState.isListening) scheme.primary else scheme.onSurfaceVariant,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
+                                }
+                                if (voiceState.isListening) {
+                                    Text(
+                                        text = "Listening…",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = scheme.primary,
+                                    )
+                                }
+                            }
+                            if (uiState.isGenerating) {
+                                FilledIconButton(
+                                    onClick = onStopGeneration,
+                                    colors = IconButtonDefaults.filledIconButtonColors(
+                                        containerColor = scheme.errorContainer,
+                                        contentColor = scheme.onErrorContainer,
+                                    ),
+                                    modifier = Modifier
+                                        .size(42.dp)
+                                        .testTag("stop_generation_button"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Stop,
+                                        contentDescription = "Stop generating",
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                            } else {
+                                FilledIconButton(
+                                    onClick = {
+                                        val prompt = inputText.trim()
+                                        val atts = pendingAttachments
+                                        if (prompt.isNotEmpty() || atts.isNotEmpty()) {
+                                            inputText = ""
+                                            pendingAttachments = emptyList()
+                                            onSendMessage(prompt, atts)
+                                        }
+                                    },
+                                    enabled = (inputText.isNotBlank() || pendingAttachments.isNotEmpty()) && !isReadingAttachment,
+                                    colors = IconButtonDefaults.filledIconButtonColors(
+                                        containerColor = scheme.primary,
+                                        contentColor = scheme.onPrimary,
+                                    ),
+                                    modifier = Modifier
+                                        .size(42.dp)
+                                        .testTag("send_prompt_button"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.Send,
+                                        contentDescription = "Send prompt",
+                                        modifier = Modifier.size(19.dp),
+                                    )
+                                }
                             }
                         }
                     }
@@ -1601,6 +1673,7 @@ private fun ChatMessageItem(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Row(
+                            modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
