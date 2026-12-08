@@ -1766,8 +1766,7 @@ private fun LiveStreamMonitorCard(
         .lines()
         .filter { it.isNotBlank() }
         .takeLast(4)
-        .joinToString("
-") { it.take(120) }
+        .joinToString("\n") { it.take(120) }
 
     Surface(
         shape = MaterialTheme.shapes.medium,
