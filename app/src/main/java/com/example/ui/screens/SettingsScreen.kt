@@ -119,7 +119,7 @@ fun SettingsScreen(
     onNavigateBack: () -> Unit,
     onSelectLocalModelUri: (Uri) -> Unit,
     onSelectLocalModelPath: (String) -> Unit,
-    onUpdateEngineParams: (port: Int, contextSize: Int, threads: Int) -> Unit,
+    onUpdateEngineParams: (port: Int, contextSize: Int, threads: Int, useVulkanGpu: Boolean, gpuLayers: Int) -> Unit,
     onStartLocalServer: () -> Unit,
     onStopLocalServer: () -> Unit,
     onSaveProvider: (ApiProvider) -> Unit,
@@ -174,6 +174,8 @@ fun SettingsScreen(
     var portDraft by remember(engineCfg.port) { mutableStateOf(engineCfg.port.toString()) }
     var ctxDraft by remember(engineCfg.contextSize) { mutableStateOf(engineCfg.contextSize.toString()) }
     var threadsDraft by remember(engineCfg.threads) { mutableStateOf(engineCfg.threads.toString()) }
+    var useVulkanDraft by remember(engineCfg.useVulkanGpu) { mutableStateOf(engineCfg.useVulkanGpu) }
+    var gpuLayersDraft by remember(engineCfg.gpuLayers) { mutableStateOf(engineCfg.gpuLayers.toString()) }
 
     val ggufPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -343,6 +345,48 @@ fun SettingsScreen(
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Vulkan GPU Acceleration",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = scheme.onSurface,
+                                )
+                                Text(
+                                    text = if (useVulkanDraft) {
+                                        "Offloads layers to phone GPU (-ngl); auto-falls back to CPU on error"
+                                    } else {
+                                        "CPU-only mode (-ngl 0)"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = scheme.onSurfaceVariant,
+                                )
+                            }
+                            if (useVulkanDraft) {
+                                OutlinedTextField(
+                                    value = gpuLayersDraft,
+                                    onValueChange = { gpuLayersDraft = it.filter(Char::isDigit) },
+                                    label = { Text("-ngl") },
+                                    singleLine = true,
+                                    modifier = Modifier.width(86.dp),
+                                )
+                            }
+                            Switch(
+                                checked = useVulkanDraft,
+                                onCheckedChange = { enabled ->
+                                    useVulkanDraft = enabled
+                                    if (enabled && (gpuLayersDraft.toIntOrNull() ?: 0) <= 0) {
+                                        gpuLayersDraft = "99"
+                                    }
+                                },
+                                modifier = Modifier.testTag("settings_vulkan_gpu_switch"),
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             if (localLlmState.isRunningOrStarting) {
@@ -366,8 +410,10 @@ fun SettingsScreen(
                                         onSelectLocalModelPath(modelPathDraft)
                                         onUpdateEngineParams(
                                             portDraft.toIntOrNull() ?: 8080,
-                                            ctxDraft.toIntOrNull() ?: 4096,
+                                            ctxDraft.toIntOrNull() ?: 6144,
                                             threadsDraft.toIntOrNull() ?: 6,
+                                            useVulkanDraft,
+                                            gpuLayersDraft.toIntOrNull() ?: 99,
                                         )
                                         onStartLocalServer()
                                     },

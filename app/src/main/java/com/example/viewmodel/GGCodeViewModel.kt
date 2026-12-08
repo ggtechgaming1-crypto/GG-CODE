@@ -964,16 +964,25 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun updateLocalEngineParams(port: Int, contextSize: Int, threads: Int) {
+    fun updateLocalEngineParams(
+        port: Int,
+        contextSize: Int,
+        threads: Int,
+        useVulkanGpu: Boolean = _uiState.value.settings.localEngineConfig.useVulkanGpu,
+        gpuLayers: Int = _uiState.value.settings.localEngineConfig.gpuLayers,
+    ) {
         val safePort = port.coerceIn(1024, 65535)
         val safeCtx = contextSize.coerceIn(512, 131072)
         val safeThreads = threads.coerceIn(1, 32)
+        val safeGpuLayers = gpuLayers.coerceIn(0, 999)
         updateSettings { current ->
             current.copy(
                 localEngineConfig = current.localEngineConfig.copy(
                     port = safePort,
                     contextSize = safeCtx,
                     threads = safeThreads,
+                    useVulkanGpu = useVulkanGpu,
+                    gpuLayers = safeGpuLayers,
                 ),
             )
         }
@@ -993,6 +1002,8 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
             port = cfg.port,
             contextSize = cfg.contextSize,
             threads = cfg.threads,
+            useVulkanGpu = cfg.useVulkanGpu,
+            gpuLayers = cfg.gpuLayers,
         )
     }
 

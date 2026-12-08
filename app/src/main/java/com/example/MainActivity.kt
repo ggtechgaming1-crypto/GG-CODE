@@ -275,8 +275,8 @@ fun GGCodeApp(
                             onNavigateBack = { navController.popBackStack() },
                             onSelectLocalModelUri = { viewModel.selectLocalModelUri(it) },
                             onSelectLocalModelPath = { viewModel.selectLocalModelPath(it) },
-                            onUpdateEngineParams = { port, ctx, threads ->
-                                viewModel.updateLocalEngineParams(port, ctx, threads)
+                            onUpdateEngineParams = { port, ctx, threads, useVulkan, gpuLayers ->
+                                viewModel.updateLocalEngineParams(port, ctx, threads, useVulkan, gpuLayers)
                             },
                             onStartLocalServer = { viewModel.startLocalLlmServer() },
                             onStopLocalServer = { viewModel.stopLocalLlmServer() },

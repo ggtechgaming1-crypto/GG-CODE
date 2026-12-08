@@ -97,6 +97,8 @@ class LocalLlmService : Service() {
                     .coerceIn(512, 131072)
                 val threads = intent.getIntExtra(EXTRA_THREADS, LocalLlmState.DEFAULT_THREADS)
                     .coerceIn(1, 32)
+                val useVulkanGpu = intent.getBooleanExtra(EXTRA_USE_VULKAN, true)
+                val gpuLayers = intent.getIntExtra(EXTRA_GPU_LAYERS, 99).coerceIn(0, 999)
 
                 promoteToForeground("Starting on-device server on 127.0.0.1:$port…")
                 launchLlamaServer(
@@ -104,6 +106,9 @@ class LocalLlmService : Service() {
                     port = port,
                     contextSize = contextSize,
                     threads = threads,
+                    useVulkanGpu = useVulkanGpu,
+                    gpuLayers = gpuLayers,
+                    allowCpuFallback = useVulkanGpu,
                 )
             }
             else -> {
@@ -120,6 +125,9 @@ class LocalLlmService : Service() {
         port: Int,
         contextSize: Int,
         threads: Int,
+        useVulkanGpu: Boolean = true,
+        gpuLayers: Int = 99,
+        allowCpuFallback: Boolean = true,
     ) {
         terminateCurrentProcess(resetToStandby = false)
         isStoppingIntentionally.set(false)
@@ -174,6 +182,8 @@ class LocalLlmService : Service() {
             return
         }
 
+        val effectiveNgl = if (useVulkanGpu) gpuLayers.coerceIn(1, 999) else 0
+        val backendTag = if (effectiveNgl > 0) "Vulkan GPU (-ngl $effectiveNgl)" else "CPU (-ngl 0)"
         val modelName = modelFile.name
         _serverState.value = LocalLlmState(
             status = LlmServerStatus.STARTING,
@@ -182,10 +192,10 @@ class LocalLlmService : Service() {
             port = port,
             contextSize = contextSize,
             threads = threads,
-            statusDetail = "Loading $modelName on 127.0.0.1:$port…",
+            statusDetail = "Loading $modelName ($backendTag) on 127.0.0.1:$port…",
             errorMessage = null,
             recentLogs = listOf(
-                "$ ${binaryFile.name} -m ${modelFile.absolutePath} --host 127.0.0.1 --port $port -c $contextSize -t $threads -np 1 -b 512 -ub 256",
+                "$ ${binaryFile.name} -m ${modelFile.absolutePath} --host 127.0.0.1 --port $port -c $contextSize -t $threads -ngl $effectiveNgl -np 1 -b 512 -ub 256",
             ),
             startedAt = System.currentTimeMillis(),
         )
@@ -200,6 +210,7 @@ class LocalLlmService : Service() {
                     "--port", port.toString(),
                     "-c", contextSize.toString(),
                     "-t", threads.toString(),
+                    "-ngl", effectiveNgl.toString(),
                     "-np", "1",
                     "-b", "512",
                     "-ub", "256",
@@ -222,7 +233,7 @@ class LocalLlmService : Service() {
 
                 startLogReader(process, port, modelName)
                 startHealthPolling(process, port, modelName)
-                startProcessExitWatcher(process, modelFile.absolutePath, port, contextSize, threads)
+                startProcessExitWatcher(process, modelFile.absolutePath, port, contextSize, threads, effectiveNgl > 0, allowCpuFallback)
             } catch (e: Exception) {
                 failWithError(
                     modelPath = modelFile.absolutePath,
@@ -288,11 +299,34 @@ class LocalLlmService : Service() {
         port: Int,
         contextSize: Int,
         threads: Int,
+        usedVulkanGpu: Boolean = false,
+        allowCpuFallback: Boolean = false,
     ) {
         processWatcherJob?.cancel()
         processWatcherJob = serviceScope.launch {
             val exitCode = runCatching { process.waitFor() }.getOrDefault(-1)
             if (isStoppingIntentionally.get()) return@launch
+
+            if (usedVulkanGpu && allowCpuFallback) {
+                val lastLog = _serverState.value.recentLogs.lastOrNull().orEmpty()
+                _serverState.value = _serverState.value.copy(
+                    status = LlmServerStatus.STARTING,
+                    statusDetail = "Vulkan GPU exited (code $exitCode) — auto-switching to CPU…",
+                    recentLogs = (_serverState.value.recentLogs + listOf(
+                        "[GG Code] Vulkan GPU failed (code $exitCode). Auto-falling back to CPU (-ngl 0)... $lastLog",
+                    )).takeLast(MAX_LOG_LINES),
+                )
+                launchLlamaServer(
+                    modelPath = modelPath,
+                    port = port,
+                    contextSize = contextSize,
+                    threads = threads,
+                    useVulkanGpu = false,
+                    gpuLayers = 0,
+                    allowCpuFallback = false,
+                )
+                return@launch
+            }
 
             val lastLog = _serverState.value.recentLogs.lastOrNull().orEmpty()
             val errorDetail = buildString {
@@ -498,6 +532,8 @@ class LocalLlmService : Service() {
         const val EXTRA_PORT = "extra_port"
         const val EXTRA_CONTEXT_SIZE = "extra_context_size"
         const val EXTRA_THREADS = "extra_threads"
+        const val EXTRA_USE_VULKAN = "extra_use_vulkan"
+        const val EXTRA_GPU_LAYERS = "extra_gpu_layers"
 
         private val _serverState = MutableStateFlow(LocalLlmState())
         val serverState: StateFlow<LocalLlmState> = _serverState.asStateFlow()
@@ -513,6 +549,8 @@ class LocalLlmService : Service() {
             port: Int = LocalLlmState.DEFAULT_PORT,
             contextSize: Int = LocalLlmState.DEFAULT_CONTEXT_SIZE,
             threads: Int = LocalLlmState.DEFAULT_THREADS,
+            useVulkanGpu: Boolean = true,
+            gpuLayers: Int = 99,
         ) {
             val intent = Intent(context, LocalLlmService::class.java).apply {
                 action = ACTION_START
@@ -520,6 +558,8 @@ class LocalLlmService : Service() {
                 putExtra(EXTRA_PORT, port)
                 putExtra(EXTRA_CONTEXT_SIZE, contextSize)
                 putExtra(EXTRA_THREADS, threads)
+                putExtra(EXTRA_USE_VULKAN, useVulkanGpu)
+                putExtra(EXTRA_GPU_LAYERS, gpuLayers)
             }
             ContextCompat.startForegroundService(context, intent)
         }

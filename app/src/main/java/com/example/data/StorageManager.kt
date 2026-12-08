@@ -478,6 +478,8 @@ class StorageManager(private val context: Context) {
                 port = engine.port.takeIf { it in 1024..65535 } ?: 8080,
                 contextSize = engine.contextSize.takeIf { it in 512..131072 } ?: 16384,
                 threads = engine.threads.takeIf { it in 1..32 } ?: 6,
+                useVulkanGpu = engine.useVulkanGpu,
+                gpuLayers = engine.gpuLayers.takeIf { it in 1..999 } ?: 99,
             ),
         )
     }
