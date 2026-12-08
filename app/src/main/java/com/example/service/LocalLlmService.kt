@@ -183,7 +183,12 @@ class LocalLlmService : Service() {
         }
 
         val effectiveNgl = if (useVulkanGpu) gpuLayers.coerceIn(1, 999) else 0
-        val backendTag = if (effectiveNgl > 0) "Vulkan GPU (-ngl $effectiveNgl)" else "CPU (-ngl 0)"
+        val useGpuBackend = effectiveNgl > 0
+        val batchSize = if (useGpuBackend) 128 else 512
+        val ubatchSize = if (useGpuBackend) 64 else 256
+        val deviceArgs = if (useGpuBackend) emptyList() else listOf("--device", "none")
+        val devicePreview = if (useGpuBackend) "" else " --device none"
+        val backendTag = if (useGpuBackend) "Vulkan GPU (-ngl $effectiveNgl, -b $batchSize)" else "CPU (--device none)"
         val modelName = modelFile.name
         _serverState.value = LocalLlmState(
             status = LlmServerStatus.STARTING,
@@ -195,7 +200,7 @@ class LocalLlmService : Service() {
             statusDetail = "Loading $modelName ($backendTag) on 127.0.0.1:$port…",
             errorMessage = null,
             recentLogs = listOf(
-                "$ ${binaryFile.name} -m ${modelFile.absolutePath} --host 127.0.0.1 --port $port -c $contextSize -t $threads -ngl $effectiveNgl -np 1 -b 512 -ub 256",
+                "$ ${binaryFile.name} -m ${modelFile.absolutePath} --host 127.0.0.1 --port $port -c $contextSize -t $threads$devicePreview -ngl $effectiveNgl --jinja -fa on -ctk q8_0 -ctv q8_0 --cache-reuse 256 -np 1 -b $batchSize -ub $ubatchSize",
             ),
             startedAt = System.currentTimeMillis(),
         )
@@ -203,18 +208,24 @@ class LocalLlmService : Service() {
 
         serviceScope.launch {
             try {
-                val command = listOf(
-                    binaryFile.absolutePath,
-                    "-m", modelFile.absolutePath,
-                    "--host", "127.0.0.1",
-                    "--port", port.toString(),
-                    "-c", contextSize.toString(),
-                    "-t", threads.toString(),
-                    "-ngl", effectiveNgl.toString(),
-                    "-np", "1",
-                    "-b", "512",
-                    "-ub", "256",
-                )
+                val command = buildList {
+                    add(binaryFile.absolutePath)
+                    add("-m"); add(modelFile.absolutePath)
+                    add("--host"); add("127.0.0.1")
+                    add("--port"); add(port.toString())
+                    add("-c"); add(contextSize.toString())
+                    add("-t"); add(threads.toString())
+                    addAll(deviceArgs)
+                    add("-ngl"); add(effectiveNgl.toString())
+                    add("--jinja")
+                    add("-fa"); add("on")
+                    add("-ctk"); add("q8_0")
+                    add("-ctv"); add("q8_0")
+                    add("--cache-reuse"); add("256")
+                    add("-np"); add("1")
+                    add("-b"); add(batchSize.toString())
+                    add("-ub"); add(ubatchSize.toString())
+                }
 
                 val processBuilder = ProcessBuilder(command).apply {
                     directory(filesDir)

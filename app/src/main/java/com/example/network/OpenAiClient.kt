@@ -549,7 +549,12 @@ class OpenAiClient {
                                 }
                             }.ifBlank { "Please analyze the attached file(s)." }
 
-                            val mediaAtts = if (!isLocalOffline) {
+                            val mediaAtts = if (isLocalOffline) {
+                addProperty("temperature", 0.2)
+                addProperty("top_p", 0.9)
+                addProperty("min_p", 0.05)
+                addProperty("repeat_penalty", 1.05)
+            } else {
                                 atts.filter { !it.base64Data.isNullOrBlank() }
                             } else {
                                 emptyList()
