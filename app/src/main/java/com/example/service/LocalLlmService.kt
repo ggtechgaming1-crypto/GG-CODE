@@ -185,14 +185,10 @@ class LocalLlmService : Service() {
         val effectiveNgl = if (useVulkanGpu) gpuLayers.coerceIn(1, 999) else 0
         val useGpuBackend = effectiveNgl > 0
         val batchSize = if (useGpuBackend) 128 else 512
-        val ubatchSize = if (useGpuBackend) 32 else 256
+        val ubatchSize = if (useGpuBackend) 64 else 256
         val prefillThreads = (threads + 2).coerceIn(threads, 8)
         val deviceArgs = if (useGpuBackend) emptyList() else listOf("--device", "none")
         val devicePreview = if (useGpuBackend) "" else " --device none"
-        val gpuExtraArgs = if (useGpuBackend) listOf("-nkvo", "--no-op-offload") else emptyList()
-        val gpuExtraPreview = if (useGpuBackend) " -nkvo --no-op-offload" else ""
-        val flashAttn = if (useGpuBackend) "off" else "on"
-        val kvCacheType = if (useGpuBackend) "f16" else "q8_0"
         val backendTag = if (useGpuBackend) "Vulkan GPU (-ngl $effectiveNgl, -b $batchSize)" else "CPU (--device none)"
         val modelName = modelFile.name
         _serverState.value = LocalLlmState(
@@ -205,7 +201,7 @@ class LocalLlmService : Service() {
             statusDetail = "Loading $modelName ($backendTag) on 127.0.0.1:$port…",
             errorMessage = null,
             recentLogs = listOf(
-                "$ ${binaryFile.name} -m ${modelFile.absolutePath} --host 127.0.0.1 --port $port -c $contextSize -t $threads -tb $prefillThreads$devicePreview -ngl $effectiveNgl$gpuExtraPreview --jinja -fa $flashAttn -ctk $kvCacheType -ctv $kvCacheType --cache-reuse 256 -np 1 -b $batchSize -ub $ubatchSize",
+                "$ ${binaryFile.name} -m ${modelFile.absolutePath} --host 127.0.0.1 --port $port -c $contextSize -t $threads -tb $prefillThreads$devicePreview -ngl $effectiveNgl --jinja -fa on -ctk q8_0 -ctv q8_0 --cache-reuse 256 -np 1 -b $batchSize -ub $ubatchSize",
             ),
             startedAt = System.currentTimeMillis(),
         )
@@ -223,11 +219,10 @@ class LocalLlmService : Service() {
                     add("-tb"); add(prefillThreads.toString())
                     addAll(deviceArgs)
                     add("-ngl"); add(effectiveNgl.toString())
-                    addAll(gpuExtraArgs)
                     add("--jinja")
-                    add("-fa"); add(flashAttn)
-                    add("-ctk"); add(kvCacheType)
-                    add("-ctv"); add(kvCacheType)
+                    add("-fa"); add("on")
+                    add("-ctk"); add("q8_0")
+                    add("-ctv"); add("q8_0")
                     add("--cache-reuse"); add("256")
                     add("-np"); add("1")
                     add("-b"); add(batchSize.toString())
