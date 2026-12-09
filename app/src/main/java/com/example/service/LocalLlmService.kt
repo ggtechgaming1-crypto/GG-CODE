@@ -227,6 +227,9 @@ class LocalLlmService : Service() {
                     add("-np"); add("1")
                     add("-b"); add(batchSize.toString())
                     add("-ub"); add(ubatchSize.toString())
+                    val kvCacheDir = java.io.File(cacheDir, "kv_cache").apply { mkdirs() }
+                    LocalSlotCacheManager.configure(kvCacheDir, port)
+                    add("--slot-save-path"); add(kvCacheDir.absolutePath)
                 }
 
                 val processBuilder = ProcessBuilder(command).apply {
@@ -582,6 +585,76 @@ class LocalLlmService : Service() {
                 action = ACTION_STOP
             }
             context.startService(intent)
+        }
+    }
+}
+
+
+object LocalSlotCacheManager {
+    @Volatile
+    private var cacheDir: java.io.File? = null
+
+    @Volatile
+    private var activePort: Int = 0
+
+    private val ioScope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO
+    )
+
+    fun configure(dir: java.io.File, port: Int) {
+        cacheDir = dir
+        activePort = port
+    }
+
+    private fun fileNameFor(sessionId: String): String {
+        val safe = sessionId.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+        return "session_${safe}.bin"
+    }
+
+    fun saveSessionAsync(sessionId: String) {
+        val port = activePort
+        if (port <= 0 || sessionId.isBlank()) return
+        val fileName = fileNameFor(sessionId)
+        ioScope.launch {
+            postSlotAction(port, "save", fileName)
+        }
+    }
+
+    fun restoreSessionAsync(sessionId: String) {
+        val port = activePort
+        val dir = cacheDir ?: return
+        if (port <= 0 || sessionId.isBlank()) return
+        val fileName = fileNameFor(sessionId)
+        val file = java.io.File(dir, fileName)
+        if (!file.exists() || file.length() <= 0L) return
+        ioScope.launch {
+            postSlotAction(port, "restore", fileName)
+        }
+    }
+
+    fun deleteSessionCache(sessionId: String) {
+        val dir = cacheDir ?: return
+        if (sessionId.isBlank()) return
+        val file = java.io.File(dir, fileNameFor(sessionId))
+        ioScope.launch {
+            runCatching { if (file.exists()) file.delete() }
+        }
+    }
+
+    private fun postSlotAction(port: Int, action: String, fileName: String) {
+        runCatching {
+            val url = java.net.URL("http://127.0.0.1:$port/slots/0?action=$action")
+            val conn = (url.openConnection() as java.net.HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 1000
+                readTimeout = 10000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+            }
+            val payload = """{"filename":"$fileName"}""".toByteArray(Charsets.UTF_8)
+            conn.outputStream.use { it.write(payload) }
+            conn.responseCode
+            conn.disconnect()
         }
     }
 }

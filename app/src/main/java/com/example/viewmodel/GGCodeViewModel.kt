@@ -1,4 +1,5 @@
 package com.example.viewmodel
+import com.example.service.LocalSlotCacheManager
 
 import android.app.Application
 import android.content.Intent
@@ -164,10 +165,12 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
         val target = _uiState.value.sessions.firstOrNull { it.id == sessionId } ?: return
         _uiState.update { it.copy(activeSessionId = sessionId, lastProviderNotice = null) }
         refreshProjectSkillsForPath(target.projectPath)
+        LocalSlotCacheManager.restoreSessionAsync(sessionId)
     }
 
     fun deleteSession(sessionId: String) {
         voiceManager.stopSpeaking()
+        LocalSlotCacheManager.deleteSessionCache(sessionId)
         if (_uiState.value.activeSessionId == sessionId) {
             stopGeneration()
         }
@@ -215,6 +218,7 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
 
     fun clearSessionMessages(sessionId: String) {
         voiceManager.stopSpeaking()
+        LocalSlotCacheManager.deleteSessionCache(sessionId)
         updateSession(sessionId) { it.copy(messages = emptyList(), updatedAt = System.currentTimeMillis()) }
         stopGeneration()
         voiceManager.stopSpeaking()
@@ -836,7 +840,7 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
                         liveStreamTokens = 0,
                         streamStartedAtMs = 0L,
                         lastStreamActivityMs = 0L, pendingToolApproval = null) }
-                _uiState.value.activeSessionId?.let { speakLatestAssistantMessage(it) }
+                _uiState.value.activeSessionId?.let { sid -> speakLatestAssistantMessage(sid); LocalSlotCacheManager.saveSessionAsync(sid) }
     }
 
     // --- Providers & Model Fetching ---
