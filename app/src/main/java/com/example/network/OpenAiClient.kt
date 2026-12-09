@@ -464,7 +464,7 @@ class OpenAiClient {
         val valid = messages.filterNot { it.isError }
         if (valid.isEmpty()) return emptyList()
 
-        val maxCharBudget = if (isLocalOffline) 10_000 else 96_000
+        val maxCharBudget = if (isLocalOffline) 6_500 else 96_000
         val kept = ArrayDeque<ChatMessage>()
         var usedChars = 0
 
@@ -669,6 +669,9 @@ class OpenAiClient {
             addProperty("model", modelId)
             add("messages", messagesArray)
             addProperty("stream", true)
+            if (isLocalOffline) {
+                addProperty("cache_prompt", true)
+            }
             if (isLocalOffline) {
                 addProperty("temperature", 0.2)
                 addProperty("top_p", 0.9)
