@@ -29,7 +29,7 @@ class StorageManager(private val context: Context) {
     }
 
     private fun migrateBuiltInSkillsAndRulesV4() {
-        if (prefs.getBoolean("ggcode_skills_rules_migrated_v5", false)) return
+        if (prefs.getBoolean("ggcode_skills_rules_migrated_v6", false)) return
 
         val currentSkills = runCatching {
             val raw = prefs.getString(KEY_SKILLS, null)
@@ -74,7 +74,7 @@ class StorageManager(private val context: Context) {
         }.getOrElse { DefaultData.defaultPermissionRules() }
         savePermissionRules(dedupedRules)
 
-        prefs.edit().putBoolean("ggcode_skills_rules_migrated_v5", true).apply()
+        prefs.edit().putBoolean("ggcode_skills_rules_migrated_v6", true).apply()
     }
 
     private fun migrateBuiltInReaDefaults() {

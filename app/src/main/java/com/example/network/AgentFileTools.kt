@@ -537,6 +537,13 @@ object AgentFileTools {
                     onProgress = onProgress,
                 ).getOrThrow()
             }
+            TOOL_PATCH_FILE -> {
+                val path = args.get("path")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
+                val oldText = args.get("old_text")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
+                val newText = args.get("new_text")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
+                val replaceAll = args.get("replace_all")?.takeIf { !it.isJsonNull }?.asBoolean ?: false
+                patchFile(projectRoot, path, oldText, newText, replaceAll).getOrThrow()
+            }
             else -> error("Unknown tool: $toolName")
         }
     }
@@ -699,7 +706,7 @@ object AgentFileTools {
                 if (normPath == rootCanonical) {
                     error("Security block: Cannot delete or move the active workspace root itself ($rootCanonical).")
                 }
-                val isTermuxUsrOrTmp = normPath.startsWith("/data/data/com.termux/files/usr/")
+                val isTermuxUsrOrTmp = normPath.startsWith("/data/data/com.termux/files/usr/") || normPath.startsWith("/storage/emulated/0/.ggcode_tools")
                 if (!isTermuxUsrOrTmp && !normPath.startsWith("$rootCanonical/")) {
                     error("Security block: Refused destructive command targeting path outside active workspace ($normPath).")
                 }

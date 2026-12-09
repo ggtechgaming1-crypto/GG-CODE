@@ -310,7 +310,7 @@ Autonomous Execution Rule (`run_termux`):
                 "1. ENV CHECK: Verify `aapt2 javac d8 apksigner python3 zip` and locate `android.jar` in `/storage/emulated/0/.ggcode_tools/android.jar` (or `libs/android.jar`). NEVER use `/tmp` (use `\$PREFIX/tmp`). NEVER `rm -rf` the workspace root.\n" +
                 "2. LANGUAGE: For new apps, ALWAYS use Pure Java + standard framework widgets (`android.app.Activity`, `@android:style/Theme.Material.NoActionBar`). NEVER use Kotlin, Gradle, AndroidX, Compose, Python, or `apktool` for new apps. Use `apktool` ONLY when patching an existing APK (never pass `--use-aapt2` on apktool 3.x).\n" +
                 "3. FILES: Create `app/AndroidManifest.xml` (with `<uses-sdk>`, explicit `android:exported`), `app/res/`, and `app/src/<pkg>/*.java` cleanly in one pass. Use `patch_file` for small edits.\n" +
-                "4. BUILD PIPELINE (exact order in reusable `build.sh`): `aapt2 compile` -> `aapt2 link` -> `javac -source 8 -target 8` -> `d8 --min-api 21` -> `zip -q -X` add `classes.dex` -> `zipalign_py.py` -> `apksigner sign` (v1+v2).\n" +
+                "4. BUILD PIPELINE (exact order in reusable `build.sh`): `aapt2 compile` -> `aapt2 link` -> `javac -source 8 -target 8 -classpath "$ANDROID_JAR"` (NEVER use `-bootclasspath`, it crashes on JDK 21) -> `d8 --min-api 21 --lib "$ANDROID_JAR" --output build/dex` -> `cp build/dex/classes.dex build/ && (cd build && zip -q -X unsigned.apk classes.dex)` -> `zipalign_py.py` -> `apksigner sign` (v1+v2).\n" +
                 "5. VERIFY: Run `apksigner verify --verbose` and `check_apk.py`. Fix one error at a time, never repeat identical failing commands, and report the final signed APK path.",
             enabled = true,
         ),
