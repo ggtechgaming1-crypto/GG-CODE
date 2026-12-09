@@ -160,12 +160,14 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun openSession(sessionId: String) {
+        voiceManager.stopSpeaking()
         val target = _uiState.value.sessions.firstOrNull { it.id == sessionId } ?: return
         _uiState.update { it.copy(activeSessionId = sessionId, lastProviderNotice = null) }
         refreshProjectSkillsForPath(target.projectPath)
     }
 
     fun deleteSession(sessionId: String) {
+        voiceManager.stopSpeaking()
         if (_uiState.value.activeSessionId == sessionId) {
             stopGeneration()
         }
@@ -212,11 +214,14 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun clearSessionMessages(sessionId: String) {
-        stopGeneration()
+        voiceManager.stopSpeaking()
         updateSession(sessionId) { it.copy(messages = emptyList(), updatedAt = System.currentTimeMillis()) }
+        stopGeneration()
+        voiceManager.stopSpeaking()
     }
 
     fun deleteSessionMessage(sessionId: String, messageId: String) {
+        voiceManager.stopSpeaking()
         updateSession(sessionId) { session ->
             val updated = session.messages.filterNot { it.id == messageId }
             session.copy(messages = updated, updatedAt = System.currentTimeMillis())
@@ -1304,10 +1309,12 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun speakLatestAssistantMessage(sessionId: String) {
+        if (_uiState.value.activeSessionId != sessionId) return
         val session = _uiState.value.sessions.firstOrNull { it.id == sessionId } ?: return
-        val lastAssistant = session.messages.lastOrNull { it.role == MessageRole.ASSISTANT } ?: return
-        if (lastAssistant.content.isNotBlank()) {
-            voiceManager.speak(lastAssistant.content, force = false)
+        val lastMsg = session.messages.lastOrNull() ?: return
+        if (lastMsg.role != MessageRole.ASSISTANT || lastMsg.isStreaming) return
+        if (lastMsg.content.isNotBlank()) {
+            voiceManager.speak(lastMsg.content, force = false)
         }
     }
 
