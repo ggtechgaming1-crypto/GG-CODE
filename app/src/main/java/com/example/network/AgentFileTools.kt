@@ -688,7 +688,8 @@ object AgentFileTools {
 
             // Every absolute storage/home path referenced alongside a mutating command must stay strictly inside rootCanonical
             val absPathRegex = Regex("(?<![A-Za-z0-9_])(/(?:storage/emulated/0|sdcard|data/data/com\\.termux/files/home|data/data|etc)[^\\s\"'`|;&><()]*)")
-            val matches = absPathRegex.findAll(command).map { it.groupValues[1] }.toList()
+            val commandWithoutCd = command.replace(Regex("""\bcd\s+['"]?[^\s;&|'"]+['"]?"""), "")
+            val matches = absPathRegex.findAll(commandWithoutCd).map { it.groupValues[1] }.toList()
             for (rawPath in matches) {
                 val normPath = if (rawPath.startsWith("/sdcard")) {
                     "/storage/emulated/0" + rawPath.removePrefix("/sdcard")

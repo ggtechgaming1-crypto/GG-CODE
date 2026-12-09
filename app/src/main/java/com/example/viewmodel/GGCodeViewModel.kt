@@ -712,7 +712,7 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
                             msg.copy(toolCalls = updatedList)
                         }
 
-                        val stallNudge = if (readOnlyStreak >= 4 && callIndex == receivedToolCalls.lastIndex) {
+                        val stallNudge = if (readOnlyStreak >= 6 && callIndex == receivedToolCalls.lastIndex) {
                             "\n\n[GG CODE ANTI-STALL]: You have spent $readOnlyStreak consecutive turns only reading/scanning without editing or building. STOP further inspection immediately and run the patch, compile, and sign steps now."
                         } else {
                             ""
@@ -1338,7 +1338,7 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     companion object {
-        private const val MAX_ONLINE_AGENT_TURNS = 25
-        private const val MAX_OFFLINE_AGENT_TURNS = 12
+        private const val MAX_ONLINE_AGENT_TURNS = 35
+        private const val MAX_OFFLINE_AGENT_TURNS = 30
     }
 }

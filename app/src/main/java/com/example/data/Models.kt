@@ -303,11 +303,23 @@ Autonomous Execution Rule (`run_termux`):
     fun defaultSkills(): List<Skill> = listOf(
         reaSkill(),
         Skill(
+            id = "skill_termux_java_apk",
+            name = "On-Device Android APK Builder (Termux Java)",
+            description = "Step-by-step guide to build signed Android APKs on Termux using Java, aapt2, javac, d8, and apksigner",
+            instructions = "You are building Android APKs directly on Termux (no Android SDK, no Gradle, no Kotlin, no AndroidX). Follow this exact workflow:\n" +
+                "1. ENV CHECK: Verify `aapt2 javac d8 apksigner python3 zip` and locate `android.jar` in `/storage/emulated/0/.ggcode_tools/android.jar` (or `libs/android.jar`). NEVER use `/tmp` (use `\$PREFIX/tmp`). NEVER `rm -rf` the workspace root.\n" +
+                "2. LANGUAGE: For new apps, ALWAYS use Pure Java + standard framework widgets (`android.app.Activity`, `@android:style/Theme.Material.NoActionBar`). NEVER use Kotlin, Gradle, AndroidX, Compose, Python, or `apktool` for new apps. Use `apktool` ONLY when patching an existing APK (never pass `--use-aapt2` on apktool 3.x).\n" +
+                "3. FILES: Create `app/AndroidManifest.xml` (with `<uses-sdk>`, explicit `android:exported`), `app/res/`, and `app/src/<pkg>/*.java` cleanly in one pass. Use `patch_file` for small edits.\n" +
+                "4. BUILD PIPELINE (exact order in reusable `build.sh`): `aapt2 compile` -> `aapt2 link` -> `javac -source 8 -target 8` -> `d8 --min-api 21` -> `zip -q -X` add `classes.dex` -> `zipalign_py.py` -> `apksigner sign` (v1+v2).\n" +
+                "5. VERIFY: Run `apksigner verify --verbose` and `check_apk.py`. Fix one error at a time, never repeat identical failing commands, and report the final signed APK path.",
+            enabled = true,
+        ),
+        Skill(
             id = "skill_clean_kotlin",
             name = "Clean Android & Kotlin",
             description = "Enforces idiomatic Kotlin, Compose Material 3, and null-safe patterns",
             instructions = "Write idiomatic, null-safe Kotlin. Prefer immutable data classes, StateFlow, Jetpack Compose Material 3, and concise, readable functions without placeholders.",
-            enabled = true,
+            enabled = false,
         ),
         Skill(
             id = "skill_app_builder_signer",
