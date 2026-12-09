@@ -1,4 +1,8 @@
 package com.example.ui.screens
+import androidx.compose.material.icons.automirrored.filled.Reply
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.runtime.remember
 import com.example.voice.VoiceUiState
 import androidx.compose.material.icons.rounded.StopCircle
@@ -902,6 +906,7 @@ fun ChatScreen(
                             streamStartedAtMs = if (message.isStreaming) uiState.streamStartedAtMs else 0L,
                             lastStreamActivityMs = if (message.isStreaming) uiState.lastStreamActivityMs else 0L,
                             onDeleteMessage = { onDeleteMessage(message.id) },
+                            onReplyMessage = { text -> inputText = text },
                             onRemoveAttachment = { attId -> onRemoveAttachment(message.id, attId) },
                             message = message,
                             pendingToolId = uiState.pendingToolApproval?.toolCall?.id,
@@ -1602,6 +1607,7 @@ private fun ChatMessageItem(
     streamStartedAtMs: Long = 0L,
     lastStreamActivityMs: Long = 0L,
     onDeleteMessage: () -> Unit = {},
+    onReplyMessage: (String) -> Unit = {},
     onRemoveAttachment: (String) -> Unit = {},
     message: ChatMessage,
     pendingToolId: String?,
@@ -1612,12 +1618,26 @@ private fun ChatMessageItem(
     onSaveAllCodeFiles: (List<Pair<String, String>>) -> Unit = {},
 ) {
     val scheme = MaterialTheme.colorScheme
+    val clipboardManager = LocalClipboardManager.current
+    val context = LocalContext.current
 
     if (message.role == MessageRole.USER) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (message.content.isNotBlank()) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.Reply,
+                    contentDescription = "Reply / Reuse prompt",
+                    tint = scheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .padding(end = 6.dp)
+                        .size(18.dp)
+                        .clickable { onReplyMessage(message.content) },
+                )
+            }
             Surface(
                 shape = MaterialTheme.shapes.large,
                 color = scheme.primaryContainer,
@@ -1680,6 +1700,19 @@ private fun ChatMessageItem(
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = scheme.onPrimaryContainer,
                                 modifier = Modifier.weight(1f, fill = false),
+                            )
+                        }
+                        if (message.content.isNotBlank()) {
+                            Icon(
+                                imageVector = Icons.Outlined.ContentCopy,
+                                contentDescription = "Copy prompt",
+                                tint = scheme.onPrimaryContainer.copy(alpha = 0.72f),
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .clickable {
+                                        clipboardManager.setText(AnnotatedString(message.content))
+                                        Toast.makeText(context, "Prompt copied", Toast.LENGTH_SHORT).show()
+                                    },
                             )
                         }
                         Icon(
@@ -1753,6 +1786,19 @@ private fun ChatMessageItem(
                             modifier = Modifier.size(14.dp),
                         )
                     } else {
+                        if (message.content.isNotBlank()) {
+                            Icon(
+                                imageVector = Icons.Outlined.ContentCopy,
+                                contentDescription = "Copy response",
+                                tint = scheme.onSurfaceVariant,
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .clickable {
+                                        clipboardManager.setText(AnnotatedString(message.content))
+                                        Toast.makeText(context, "Response copied", Toast.LENGTH_SHORT).show()
+                                    },
+                            )
+                        }
                         Icon(
                             imageVector = Icons.Outlined.Delete,
                             contentDescription = "Delete message",

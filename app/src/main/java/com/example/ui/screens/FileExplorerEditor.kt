@@ -1,4 +1,17 @@
 package com.example.ui.screens
+import android.content.Intent
+import android.widget.Toast
+import androidx.core.content.FileProvider
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.ContentPaste
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.DriveFileMove
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.ui.platform.LocalContext
+import java.net.URLConnection
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -81,7 +94,7 @@ private val AccentGreen = Color(0xFF34D399)
 private val FolderYellow = Color(0xFFFBBF24)
 private val MutedText = Color(0xFF9CA3AF)
 
-private val IgnoredDirs = setOf(".git", ".gradle", "build", "node_modules", ".idea")
+private val IgnoredDirs = setOf(".git", ".gradle", "node_modules", ".idea")
 private val BinaryExtensions = setOf(
     "png", "jpg", "jpeg", "webp", "gif", "ico",
     "apk", "jar", "so", "gguf", "zip", "rar", "7z", "pdf", "mp3", "mp4",
@@ -98,6 +111,11 @@ fun ProjectFileExplorerDialog(
     var selectedFile by remember { mutableStateOf<File?>(null) }
     var refreshTick by remember { mutableIntStateOf(0) }
     var showNewFileDialog by remember { mutableStateOf(false) }
+    var clipboardFile by remember { mutableStateOf<File?>(null) }
+    var clipboardMode by remember { mutableStateOf<String?>(null) } // "COPY" or "MOVE"
+    var deleteTarget by remember { mutableStateOf<File?>(null) }
+    val context = LocalContext.current
+    val explorerScope = rememberCoroutineScope()
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -191,6 +209,53 @@ fun ProjectFileExplorerDialog(
                                 }
                             },
                             actions = {
+                                if (clipboardFile != null) {
+                                    IconButton(
+                                        onClick = {
+                                            val src = clipboardFile ?: return@IconButton
+                                            val mode = clipboardMode ?: "COPY"
+                                            explorerScope.launch {
+                                                val ok = withContext(Dispatchers.IO) {
+                                                    runCatching {
+                                                        var dest = File(currentDir, src.name)
+                                                        if (dest.absolutePath == src.absolutePath && mode == "COPY") {
+                                                            val base = src.nameWithoutExtension
+                                                            val ext = if (src.extension.isNotEmpty()) ".${src.extension}" else ""
+                                                            dest = File(currentDir, "${base}_copy$ext")
+                                                        }
+                                                        if (mode == "COPY") {
+                                                            src.copyRecursively(dest, overwrite = true)
+                                                        } else {
+                                                            if (!src.renameTo(dest)) {
+                                                                src.copyRecursively(dest, overwrite = true)
+                                                                src.deleteRecursively()
+                                                            }
+                                                        }
+                                                        true
+                                                    }.getOrDefault(false)
+                                                }
+                                                Toast.makeText(
+                                                    context,
+                                                    if (ok) (if (mode == "MOVE") "Moved" else "Copied") else "Operation failed",
+                                                    Toast.LENGTH_SHORT,
+                                                ).show()
+                                                clipboardFile = null
+                                                clipboardMode = null
+                                                refreshTick++
+                                            }
+                                        },
+                                    ) {
+                                        Icon(Icons.Outlined.ContentPaste, contentDescription = "Paste Here", tint = AccentGreen)
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            clipboardFile = null
+                                            clipboardMode = null
+                                        },
+                                    ) {
+                                        Icon(Icons.Outlined.Close, contentDescription = "Cancel Paste", tint = MutedText)
+                                    }
+                                }
                                 IconButton(onClick = { showNewFileDialog = true }) {
                                     Icon(Icons.Filled.Add, contentDescription = "New File")
                                 }
@@ -238,7 +303,7 @@ fun ProjectFileExplorerDialog(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             items(entries, key = { it.absolutePath }) { item ->
-                                FileRowCard(
+                                FileRowCardWithMenu(
                                     file = item,
                                     onClick = {
                                         if (item.isDirectory) {
@@ -247,6 +312,31 @@ fun ProjectFileExplorerDialog(
                                             selectedFile = item
                                         }
                                     },
+                                    onCopy = {
+                                        clipboardFile = item
+                                        clipboardMode = "COPY"
+                                        Toast.makeText(context, "Copied: ${item.name} (open folder & tap Paste)", Toast.LENGTH_SHORT).show()
+                                    },
+                                    onMove = {
+                                        clipboardFile = item
+                                        clipboardMode = "MOVE"
+                                        Toast.makeText(context, "Ready to move: ${item.name} (open folder & tap Paste)", Toast.LENGTH_SHORT).show()
+                                    },
+                                    onShare = {
+                                        runCatching {
+                                            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", item)
+                                            val mime = URLConnection.guessContentTypeFromName(item.name) ?: "*/*"
+                                            val intent = Intent(Intent.ACTION_SEND).apply {
+                                                type = mime
+                                                putExtra(Intent.EXTRA_STREAM, uri)
+                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            }
+                                            context.startActivity(Intent.createChooser(intent, "Share ${item.name}"))
+                                        }.onFailure {
+                                            Toast.makeText(context, "Share failed: ${it.message}", Toast.LENGTH_SHORT).show()
+                                        }
+                                    },
+                                    onDelete = { deleteTarget = item },
                                 )
                             }
                         }
@@ -254,6 +344,37 @@ fun ProjectFileExplorerDialog(
                 }
             }
         }
+    }
+
+    deleteTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            containerColor = ExplorerCard,
+            titleContentColor = Color.White,
+            textContentColor = Color(0xFFD1D5DB),
+            title = { Text("Delete ${if (target.isDirectory) "Folder" else "File"}?") },
+            text = { Text("Kya aap '${target.name}' ko permanently delete karna chahte hain?") },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFF7F1D1D),
+                        contentColor = Color.White,
+                    ),
+                    onClick = {
+                        val toDel = target
+                        deleteTarget = null
+                        explorerScope.launch {
+                            val ok = withContext(Dispatchers.IO) { toDel.deleteRecursively() }
+                            Toast.makeText(context, if (ok) "Deleted" else "Delete failed", Toast.LENGTH_SHORT).show()
+                            refreshTick++
+                        }
+                    },
+                ) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteTarget = null }) { Text("Cancel") }
+            },
+        )
     }
 
     if (showNewFileDialog) {
@@ -583,5 +704,104 @@ private fun formatFileSize(bytes: Long): String {
         bytes < 1024L -> "$bytes B"
         bytes < 1024L * 1024L -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)
         else -> String.format(Locale.US, "%.2f MB", bytes / (1024.0 * 1024.0))
+    }
+}
+
+
+@Composable
+private fun FileRowCardWithMenu(
+    file: File,
+    onClick: () -> Unit,
+    onCopy: () -> Unit,
+    onMove: () -> Unit,
+    onShare: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    var menuExpanded by remember { mutableStateOf(false) }
+    val sizeText = remember(file.absolutePath, file.length()) {
+        if (file.isDirectory) {
+            "Folder"
+        } else {
+            val bytes = file.length()
+            when {
+                bytes >= 1024 * 1024 -> String.format(Locale.US, "%.1f MB", bytes / (1024f * 1024f))
+                bytes >= 1024 -> String.format(Locale.US, "%.1f KB", bytes / 1024f)
+                else -> "$bytes B"
+            }
+        }
+    }
+
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(10.dp),
+        color = ExplorerCard,
+        border = BorderStroke(1.dp, ExplorerBorder),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = if (file.isDirectory) Icons.Outlined.Folder else Icons.Outlined.Description,
+                contentDescription = null,
+                tint = if (file.isDirectory) FolderYellow else AccentGreen,
+                modifier = Modifier.size(22.dp),
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = file.name,
+                    color = Color.White,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = sizeText,
+                    color = MutedText,
+                    style = MaterialTheme.typography.labelSmall,
+                )
+            }
+            Box {
+                IconButton(onClick = { menuExpanded = true }) {
+                    Icon(
+                        imageVector = Icons.Filled.MoreVert,
+                        contentDescription = "File options",
+                        tint = MutedText,
+                    )
+                }
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Copy") },
+                        leadingIcon = { Icon(Icons.Outlined.ContentCopy, contentDescription = null) },
+                        onClick = { menuExpanded = false; onCopy() },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Move") },
+                        leadingIcon = { Icon(Icons.Outlined.DriveFileMove, contentDescription = null) },
+                        onClick = { menuExpanded = false; onMove() },
+                    )
+                    if (!file.isDirectory) {
+                        DropdownMenuItem(
+                            text = { Text("Share") },
+                            leadingIcon = { Icon(Icons.Outlined.Share, contentDescription = null) },
+                            onClick = { menuExpanded = false; onShare() },
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = { Text("Delete", color = Color(0xFFEF4444)) },
+                        leadingIcon = { Icon(Icons.Outlined.Delete, contentDescription = null, tint = Color(0xFFEF4444)) },
+                        onClick = { menuExpanded = false; onDelete() },
+                    )
+                }
+            }
+        }
     }
 }
