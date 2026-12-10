@@ -218,7 +218,7 @@ Autonomous Execution Rule (`run_termux`):
 - You have `run_termux` to execute shell commands (`apktool`, `aapt2`, `zipalign`, `apksigner`, `git`, `python`, `bash`) directly on the device.
 - NEVER just write a `.sh` script with `write_file` and stop—immediately execute it with `run_termux`, inspect the exit code and output, fix any errors automatically, and verify the resulting APK before finishing.
         """.trimIndent(),
-        enabled = true,
+        enabled = false,
     )
 
     fun defaultPermissionRules(): List<PermissionRule> = listOf(
@@ -306,13 +306,13 @@ Autonomous Execution Rule (`run_termux`):
             id = "skill_termux_java_apk",
             name = "On-Device Android APK Builder (Termux Java)",
             description = "Step-by-step guide to build signed Android APKs on Termux using Java, aapt2, javac, d8, and apksigner",
-            instructions = "You are building Android APKs directly on Termux (no Android SDK, no Gradle, no Kotlin, no AndroidX). Follow this exact workflow:\n" +
+            instructions = "Built-in APK Toolkit is at /storage/emulated/0/.ggcode_tools/ (apkbuild.sh, zipalign_py.py, sanitize_res.py, strip_split_attrs.py, check_apk.py). Termux has no native zipalign binary and requires --aapt /data/data/com.termux/files/usr/bin/aapt2.\n" +
                 "1. ENV CHECK: Verify `aapt2 javac d8 apksigner python3 zip` and locate `android.jar` in `/storage/emulated/0/.ggcode_tools/android.jar` (or `libs/android.jar`). NEVER use `/tmp` (use `\$PREFIX/tmp`). NEVER `rm -rf` the workspace root.\n" +
-                "2. LANGUAGE: For new apps, ALWAYS use Pure Java + standard framework widgets (`android.app.Activity`, `@android:style/Theme.Material.NoActionBar`). NEVER use Kotlin, Gradle, AndroidX, Compose, Python, or `apktool` for new apps. Use `apktool` ONLY when patching an existing APK (never pass `--use-aapt2` on apktool 3.x).\n" +
+                "2. LANGUAGE: For new apps, ALWAYS use Pure Java + standard framework widgets (`android.app.Activity`, `@android:style/Theme.Material.NoActionBar`). NEVER use Kotlin, Gradle, AndroidX, Compose, Python, or `apktool` for new apps. For decompiled apktool trees, run `bash /storage/emulated/0/.ggcode_tools/apkbuild.sh <decompiled_dir> <final_signed.apk> <expected_package>` (never pass `--use-aapt2` on apktool 3.x).\n" +
                 "3. FILES: Create `app/AndroidManifest.xml` (with `<uses-sdk>`, explicit `android:exported`), `app/res/`, and `app/src/<pkg>/*.java` cleanly in one pass. Use `patch_file` for small edits.\n" +
-                "4. BUILD PIPELINE (exact order in reusable `build.sh`): `aapt2 compile` -> `aapt2 link` -> `javac -source 8 -target 8 -classpath \$ANDROID_JAR` (NEVER use `-bootclasspath`, it crashes on JDK 21) -> `d8 --min-api 21 --lib \$ANDROID_JAR --output build/dex` -> `cp build/dex/classes.dex build/ && (cd build && zip -q -X unsigned.apk classes.dex)` -> `zipalign_py.py` -> `apksigner sign` (v1+v2).\n" +
-                "5. VERIFY: Run `apksigner verify --verbose` and `check_apk.py`. Fix one error at a time, never repeat identical failing commands, and report the final signed APK path.",
-            enabled = true,
+                "4. BUILD PIPELINE (exact order in reusable `build.sh`): `aapt2 compile` -> `aapt2 link` -> `javac -source 8 -target 8 -classpath \$ANDROID_JAR` (NEVER use `-bootclasspath`, it crashes on JDK 21) -> `d8 --min-api 21 --lib \$ANDROID_JAR --output build/dex` -> `cp build/dex/classes.dex build/ && (cd build && zip -q -X unsigned.apk classes.dex)` -> `python3 /storage/emulated/0/.ggcode_tools/zipalign_py.py` -> `apksigner sign --v1-signing-enabled true --v2-signing-enabled true`.\n" +
+                "5. VERIFY: Run `apksigner verify --verbose` and `python3 /storage/emulated/0/.ggcode_tools/check_apk.py`. Fix one error at a time, never repeat identical failing commands, and report the final signed APK path.",
+            enabled = false,
         ),
         Skill(
             id = "skill_clean_kotlin",
@@ -410,4 +410,18 @@ STRICT ANTI-LOOP WORKFLOW — Offline & Privacy Mod:
             enabled = false,
         ),
     )
+}
+
+fun List<Skill>.hasApkOrReaSkillEnabled(): Boolean = any { skill ->
+    if (!skill.enabled) return@any false
+    if (
+        skill.id == DefaultData.REA_SKILL_ID ||
+        skill.id == "skill_termux_java_apk" ||
+        skill.id == "skill_app_builder_signer" ||
+        skill.id == "skill_rea_deep_report"
+    ) {
+        return@any true
+    }
+    val haystack = "${skill.id} ${skill.name} ${skill.description} ${skill.instructions}".lowercase()
+    listOf("apk", "apktool", "apksigner", "aapt2", "reverse engineering", "rea ").any { haystack.contains(it) }
 }

@@ -49,18 +49,21 @@ object AgentFileTools {
         .followRedirects(true)
         .build()
 
-    fun toolDefinitionsJson(offlineCompact: Boolean): JsonArray {
-        val allTools = toolDefinitionsJson()
+    fun toolDefinitionsJson(offlineCompact: Boolean, apkSkillEnabled: Boolean = false): JsonArray {
+        val allTools = toolDefinitionsJson(apkSkillEnabled)
         if (!offlineCompact) return allTools
-        val offlineAllowed = setOf(
-            TOOL_LIST_FILES,
-            TOOL_READ_FILE,
-            TOOL_WRITE_FILE,
-            TOOL_PATCH_FILE,
-            "run_termux",
-            "run_shell",
-            "execute_command",
-        )
+        val offlineAllowed = buildSet {
+            add(TOOL_LIST_FILES)
+            add(TOOL_READ_FILE)
+            add(TOOL_WRITE_FILE)
+            add(TOOL_PATCH_FILE)
+            add("run_termux")
+            add("run_shell")
+            add("execute_command")
+            if (apkSkillEnabled) {
+                add(TOOL_INSPECT_ARCHIVE)
+            }
+        }
         return JsonArray().apply {
             for (elem in allTools) {
                 val fnName = elem.asJsonObject
@@ -74,7 +77,7 @@ object AgentFileTools {
         }
     }
 
-    fun toolDefinitionsJson(): JsonArray {
+    fun toolDefinitionsJson(apkSkillEnabled: Boolean = false): JsonArray {
         return JsonArray().apply {
             add(
                 buildToolSchema(
@@ -234,33 +237,39 @@ object AgentFileTools {
                     required = listOf("url"),
                 ),
             )
-            add(
-                buildToolSchema(
-                    name = TOOL_INSPECT_ARCHIVE,
-                    description = "Inspect an APK, ZIP, or JAR file: list entries, extract AndroidManifest metadata, scan classes.dex for app screens/classes/API endpoints, or read a specific internal file.",
-                    properties = JsonObject().apply {
-                        add(
-                            "path",
-                            JsonObject().apply {
-                                addProperty("type", "string")
-                                addProperty("description", "Relative path in workspace or full path to the .apk or .zip file.")
-                            },
-                        )
-                        add(
-                            "entry_path",
-                            JsonObject().apply {
-                                addProperty("type", "string")
-                                addProperty("description", "Optional internal file path inside the archive (e.g. AndroidManifest.xml or assets/config.json).")
-                            },
-                        )
-                    },
-                    required = listOf("path"),
-                ),
-            )
+            if (apkSkillEnabled) {
+                add(
+                    buildToolSchema(
+                        name = TOOL_INSPECT_ARCHIVE,
+                        description = "Inspect an APK, ZIP, or JAR file: list entries, extract AndroidManifest metadata, scan classes.dex for app screens/classes/API endpoints, or read a specific internal file.",
+                        properties = JsonObject().apply {
+                            add(
+                                "path",
+                                JsonObject().apply {
+                                    addProperty("type", "string")
+                                    addProperty("description", "Relative path in workspace or full path to the .apk or .zip file.")
+                                },
+                            )
+                            add(
+                                "entry_path",
+                                JsonObject().apply {
+                                    addProperty("type", "string")
+                                    addProperty("description", "Optional internal file path inside the archive (e.g. AndroidManifest.xml or assets/config.json).")
+                                },
+                            )
+                        },
+                        required = listOf("path"),
+                    ),
+                )
+            }
             add(
                 buildToolSchema(
                     name = TOOL_RUN_TERMUX,
-                    description = "Execute a shell command or build script directly in Termux on this Android device (e.g., apktool, aapt2, zipalign, apksigner, git, python, bash) and return the exit code and stdout/stderr output.",
+                    description = if (apkSkillEnabled) {
+                        "Execute a shell command or build script directly in Termux on this Android device (e.g., apktool, aapt2, zipalign_py.py, apksigner, d8, javac, git, python, bash) and return the exit code and stdout/stderr output."
+                    } else {
+                        "Execute a shell command or script directly in Termux on this Android device (e.g., python, node, git, bash) and return the exit code and stdout/stderr output."
+                    },
                     properties = JsonObject().apply {
                         add(
                             "command",
@@ -475,6 +484,7 @@ object AgentFileTools {
         context: Context? = null,
         onProgress: ((String) -> Unit)? = null,
         sessionKey: String = "",
+        apkSkillEnabled: Boolean = false,
     ): Result<String> = runCatching {
         val args = runCatching {
             JsonParser.parseString(argumentsJson).asJsonObject
@@ -519,6 +529,7 @@ object AgentFileTools {
                 fetchUrl(url).getOrThrow()
             }
             TOOL_INSPECT_ARCHIVE -> {
+                require(apkSkillEnabled) { "inspect_archive is disabled because no APK/REA skill is enabled. Enable an APK or REA skill first." }
                 val path = args.get("path")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
                 val entryPath = args.get("entry_path")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
                 inspectArchive(projectRoot, path, entryPath).getOrThrow()
@@ -535,6 +546,7 @@ object AgentFileTools {
                     workdir = workdir,
                     timeoutSec = timeoutSec.coerceIn(10, 600),
                     onProgress = onProgress,
+                    apkSkillEnabled = apkSkillEnabled,
                 ).getOrThrow()
             }
             TOOL_PATCH_FILE -> {
@@ -1048,6 +1060,7 @@ python3 "${'$'}TOOLS_DIR/check_apk.py" "${'$'}OUT_APK" "${'$'}EXPECTED_PKG"
         workdir: String = "",
         timeoutSec: Int = 180,
         onProgress: ((String) -> Unit)? = null,
+        apkSkillEnabled: Boolean = false,
     ): Result<String> = runCatching {
         val ctx = context ?: error("Android Context unavailable for run_termux.")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -1058,7 +1071,7 @@ python3 "${'$'}TOOLS_DIR/check_apk.py" "${'$'}OUT_APK" "${'$'}EXPECTED_PKG"
         }
 
         val resolvedWorkdir = validateTermuxCommandSafety(command, projectRoot, workdir)
-        ensureGlobalApkTools()
+        if (apkSkillEnabled) ensureGlobalApkTools()
 
         val bridgeDir = File("/storage/emulated/0/.ggcode_termux").apply { mkdirs() }
         val nowMs = System.currentTimeMillis()
@@ -1161,7 +1174,7 @@ python3 "${'$'}TOOLS_DIR/check_apk.py" "${'$'}OUT_APK" "${'$'}EXPECTED_PKG"
 
             val trimmedOutput = compactTermuxOutput(finalOutput, exitCode)
 
-            val newlyBuiltApk = if (finishedCleanly && exitCode == 0 && !wasCancelled) {
+            val newlyBuiltApk = if (apkSkillEnabled && finishedCleanly && exitCode == 0 && !wasCancelled) {
                 File(resolvedWorkdir)
                     .walkTopDown()
                     .maxDepth(4)

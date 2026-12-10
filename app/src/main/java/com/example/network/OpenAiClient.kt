@@ -7,6 +7,7 @@ import com.example.data.McpServerConfig
 import com.example.data.MessageRole
 import com.example.data.ReasoningEffort
 import com.example.data.Skill
+import com.example.data.hasApkOrReaSkillEnabled
 import com.example.data.ToolCallStatus
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
@@ -141,6 +142,7 @@ class OpenAiClient {
         var activeCall: Call? = null
 
         try {
+            val apkSkillEnabled = activeSkills.hasApkOrReaSkillEnabled()
             for ((index, candidate) in candidates.withIndex()) {
                 if (!currentCoroutineContext().isActive) break
 
@@ -169,6 +171,7 @@ class OpenAiClient {
                     systemPrompt = systemPrompt,
                     messages = messages,
                     includeTools = toolsEnabled && projectPath.isNotBlank(),
+                    apkSkillEnabled = apkSkillEnabled,
                     reasoningEffort = reasoningEffort,
                     onCallCreated = { activeCall = it },
                     onSelected = {
@@ -210,6 +213,7 @@ class OpenAiClient {
         systemPrompt: String,
         messages: List<ChatMessage>,
         includeTools: Boolean,
+        apkSkillEnabled: Boolean = false,
         reasoningEffort: ReasoningEffort,
         onCallCreated: (Call) -> Unit,
         onSelected: suspend () -> Unit,
@@ -225,6 +229,7 @@ class OpenAiClient {
             systemPrompt = systemPrompt,
             messages = messages,
             includeTools = includeTools,
+            apkSkillEnabled = apkSkillEnabled,
             includeReasoningField = !provider.isEffectiveLocal() && reasoningEffort.apiValue != null,
             reasoningEffort = reasoningEffort,
             onCallCreated = onCallCreated,
@@ -246,6 +251,7 @@ class OpenAiClient {
                 systemPrompt = systemPrompt,
                 messages = messages,
                 includeTools = false,
+                apkSkillEnabled = apkSkillEnabled,
                 includeReasoningField = false,
                 reasoningEffort = reasoningEffort,
                 onCallCreated = onCallCreated,
@@ -267,6 +273,7 @@ class OpenAiClient {
         systemPrompt: String,
         messages: List<ChatMessage>,
         includeTools: Boolean,
+        apkSkillEnabled: Boolean = false,
         includeReasoningField: Boolean,
         reasoningEffort: ReasoningEffort,
         onCallCreated: (Call) -> Unit,
@@ -306,6 +313,7 @@ class OpenAiClient {
             systemPrompt = systemPrompt,
             messages = safeMessages,
             includeTools = includeTools,
+            apkSkillEnabled = apkSkillEnabled,
             includeReasoningField = includeReasoningField,
             reasoningEffort = reasoningEffort,
             isLocalOffline = provider.isEffectiveLocal(),
@@ -536,6 +544,7 @@ class OpenAiClient {
         systemPrompt: String,
         messages: List<ChatMessage>,
         includeTools: Boolean,
+        apkSkillEnabled: Boolean = false,
         includeReasoningField: Boolean,
         reasoningEffort: ReasoningEffort,
         isLocalOffline: Boolean,
@@ -719,7 +728,7 @@ class OpenAiClient {
                 add("stream_options", JsonObject().apply { addProperty("include_usage", true) })
             }
             if (includeTools) {
-                add("tools", AgentFileTools.toolDefinitionsJson(offlineCompact = isLocalOffline))
+                add("tools", AgentFileTools.toolDefinitionsJson(offlineCompact = isLocalOffline, apkSkillEnabled = apkSkillEnabled))
                 addProperty("tool_choice", "auto")
             }
             if (includeReasoningField && reasoningEffort.apiValue != null) {
@@ -742,8 +751,12 @@ class OpenAiClient {
             if (projectName.isNotBlank()) appendLine("Project: $projectName")
             if (projectPath.isNotBlank()) appendLine("Workspace: $projectPath")
             appendLine("Prefer patch_file for small edits instead of rewriting whole files. Use list_files, read_file, write_file, and run_termux as needed.")
+            if (activeSkills.hasApkOrReaSkillEnabled()) {
+                appendLine("APK Toolkit (/storage/emulated/0/.ggcode_tools/): Termux has no native zipalign binary and requires --aapt /data/data/com.termux/files/usr/bin/aapt2. For decompiled apktool trees, run 'bash /storage/emulated/0/.ggcode_tools/apkbuild.sh <decompiled_dir> <final_signed.apk> <expected_package>'. For new Java APKs, compile with aapt2 + javac (-source 8 -target 8) + d8 + zipalign_py.py + apksigner sign, then verify with check_apk.py.")
+            }
         }
     } else buildString {
+        val apkSkillEnabled = activeSkills.hasApkOrReaSkillEnabled()
         appendLine("You are GG Code, an expert senior software engineering coding agent running on Android.")
         appendLine("Provide accurate, complete, copy-paste-ready code without placeholders or TODOs.")
         if (projectName.isNotBlank()) {
@@ -751,9 +764,16 @@ class OpenAiClient {
         }
         if (projectPath.isNotBlank()) {
             appendLine("Active Local Workspace Path: $projectPath")
-            appendLine("You have built-in workspace tools: list_files, read_file, write_file, patch_file, inspect_archive, and run_termux.")
+            val toolListText = if (apkSkillEnabled) {
+                "list_files, read_file, write_file, patch_file, inspect_archive, and run_termux"
+            } else {
+                "list_files, read_file, write_file, patch_file, and run_termux"
+            }
+            appendLine("You have built-in workspace tools: $toolListText.")
             appendLine("Always inspect existing files before modifying them, use patch_file for targeted edits, and do NOT re-read files already marked UNCHANGED in read memory.")
-            appendLine("Built-in APK Toolkit is pre-installed at /storage/emulated/0/.ggcode_tools/ (apkbuild.sh, zipalign_py.py, sanitize_res.py, strip_split_attrs.py, check_apk.py). Note: Termux has no native zipalign binary and requires --aapt /data/data/com.termux/files/usr/bin/aapt2; use 'bash /storage/emulated/0/.ggcode_tools/apkbuild.sh <decompiled_dir> <final_signed.apk> <expected_package>' to sanitize, strip App-Bundle splits, compile, 4-byte align, sign, and verify in one shot.")
+            if (apkSkillEnabled) {
+                appendLine("Built-in APK Toolkit is pre-installed at /storage/emulated/0/.ggcode_tools/ (apkbuild.sh, zipalign_py.py, sanitize_res.py, strip_split_attrs.py, check_apk.py). Note: Termux has no native zipalign binary and requires --aapt /data/data/com.termux/files/usr/bin/aapt2; use 'bash /storage/emulated/0/.ggcode_tools/apkbuild.sh <decompiled_dir> <final_signed.apk> <expected_package>' to sanitize, strip App-Bundle splits, compile, 4-byte align, sign, and verify in one shot.")
+            }
             val readMemorySummary = AgentFileTools.buildReadMemoryPromptSummary(projectPath)
             if (readMemorySummary.isNotBlank()) {
                 appendLine()

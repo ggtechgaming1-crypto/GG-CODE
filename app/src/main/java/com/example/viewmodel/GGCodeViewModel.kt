@@ -20,6 +20,7 @@ import com.example.data.PermissionRule
 import com.example.data.ReasoningEffort
 import com.example.data.Session
 import com.example.data.Skill
+import com.example.data.hasApkOrReaSkillEnabled
 import com.example.data.StorageManager
 import com.example.data.ToolCallStatus
 import com.example.network.AgentFileTools
@@ -662,6 +663,7 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
                                 }
 
                                 val sessionCacheKey = "${sessionId}_${latestSession.messages.firstOrNull()?.id ?: "new"}"
+                                val apkSkillActive = latestState.allActiveSkills.hasApkOrReaSkillEnabled()
                                 val execResult = withContext(Dispatchers.IO) {
                                     AgentFileTools.executeTool(
                                         projectRoot = latestSession.projectPath,
@@ -669,6 +671,7 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
                                         argumentsJson = toolCall.argumentsJson,
                                         context = getApplication<Application>(),
                                         sessionKey = sessionCacheKey,
+                                        apkSkillEnabled = apkSkillActive,
                                         onProgress = { liveOut ->
                                             _uiState.update {
                                                 it.copy(
@@ -722,7 +725,11 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
                         }
 
                         val stallNudge = if (readOnlyStreak >= 6 && callIndex == receivedToolCalls.lastIndex) {
-                            "\n\n[GG CODE ANTI-STALL]: You have spent $readOnlyStreak consecutive turns only reading/scanning without editing or building. STOP further inspection immediately and run the patch, compile, and sign steps now."
+                            if (latestState.allActiveSkills.hasApkOrReaSkillEnabled()) {
+                                "\n\n[GG CODE ANTI-STALL]: You have spent $readOnlyStreak consecutive turns only reading/scanning without editing or building. STOP further inspection immediately and run the patch, compile, and sign steps now."
+                            } else {
+                                "\n\n[GG CODE ANTI-STALL]: You have spent $readOnlyStreak consecutive turns only reading/scanning without making edits. STOP further inspection immediately and apply the required code changes or finish your answer now."
+                            }
                         } else {
                             ""
                         }
