@@ -514,7 +514,7 @@ class OpenAiClient {
         val valid = messages.filterNot { it.isError }
         if (valid.isEmpty()) return emptyList()
 
-        val maxCharBudget = if (isLocalOffline) 8_000 else 96_000
+        val maxCharBudget = if (isLocalOffline) 8_000 else 44_000
         val kept = ArrayDeque<ChatMessage>()
         var usedChars = 0
         var firstKeptIndex = valid.size
@@ -533,13 +533,13 @@ class OpenAiClient {
                     else -> original
                 }
             } else {
-                val isLatestTurn = index >= valid.lastIndex - 8
-                val trimmedCalls = if (!isLatestTurn) compactToolCalls(original.toolCalls, 2_000) else original.toolCalls
+                val isLatestTurn = index >= valid.lastIndex - 3
+                val trimmedCalls = if (!isLatestTurn) compactToolCalls(original.toolCalls, 400) else original.toolCalls
                 when {
-                    !isLatestTurn && original.role == MessageRole.TOOL && original.content.length > 3_500 ->
-                        original.copy(content = original.content.take(3_500) + "\n...[compressed]", toolCalls = trimmedCalls)
-                    !isLatestTurn && original.role == MessageRole.ASSISTANT && original.content.length > 6000 ->
-                        original.copy(content = original.content.take(6000) + "\n...[compressed]", toolCalls = trimmedCalls)
+                    !isLatestTurn && original.role == MessageRole.TOOL && original.content.length > 1_200 ->
+                        original.copy(content = original.content.take(1_200) + "\n...[compressed]", toolCalls = trimmedCalls)
+                    !isLatestTurn && original.role == MessageRole.ASSISTANT && original.content.length > 2_500 ->
+                        original.copy(content = original.content.take(2_500) + "\n...[compressed]", toolCalls = trimmedCalls)
                     trimmedCalls != original.toolCalls ->
                         original.copy(toolCalls = trimmedCalls)
                     else -> original
@@ -829,7 +829,7 @@ class OpenAiClient {
                 "list_files, read_file, write_file, patch_file, and run_termux"
             }
             appendLine("You have built-in workspace tools: $toolListText.")
-            appendLine("Always inspect existing files before modifying them, use patch_file for targeted edits, and do NOT re-read files already marked UNCHANGED in read memory.")
+            appendLine("Always inspect existing files before modifying them, use patch_file for targeted edits, pass start_line/end_line on large files, and do NOT re-read UNCHANGED files. Once the requested task builds and passes verification, STOP immediately — do NOT do unrequested polish or extra rebuilds.")
             if (apkSkillEnabled) {
                 appendLine("Built-in APK Toolkit is pre-installed at /storage/emulated/0/.ggcode_tools/ (apkbuild.sh, zipalign_py.py, sanitize_res.py, strip_split_attrs.py, check_apk.py). Note: Termux has no native zipalign binary and requires --aapt /data/data/com.termux/files/usr/bin/aapt2; use 'bash /storage/emulated/0/.ggcode_tools/apkbuild.sh <decompiled_dir> <final_signed.apk> <expected_package>' to sanitize, strip App-Bundle splits, compile, 4-byte align, sign, and verify in one shot.")
             }

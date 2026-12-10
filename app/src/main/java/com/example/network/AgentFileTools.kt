@@ -32,7 +32,7 @@ object AgentFileTools {
     const val TOOL_PATCH_FILE = "patch_file"
 
     private const val MAX_LIST_ENTRIES = 250
-    private const val MAX_READ_CHARS = 28_000
+    private const val MAX_READ_CHARS = 14_000
     private val IGNORED_DIRS = setOf(
         ".git",
         ".gradle",
@@ -1045,26 +1045,33 @@ python3 "${'$'}TOOLS_DIR/check_apk.py" "${'$'}OUT_APK" "${'$'}EXPECTED_PKG"
     }
 
     private fun compactTermuxOutput(raw: String, exitCode: Int): String {
-        if (raw.length <= 5500) return raw
+        val softLimit = if (exitCode == 0) 2_200 else 4_500
+        if (raw.length <= softLimit) return raw
         val lines = raw.lines()
         val importantRegex = Regex(
             "(?i)(error:|exception|failed|failure|caused by:|fatal|syntax error|permission denied|not found|not installed|warning:|w:|e:|pass:|fail:|verifies|package:|launchable-activity:|aligned|renamed|removed|signed|exit)",
         )
-        val head = lines.take(15)
-        val keyLines = lines.drop(15).dropLast(55).filter { importantRegex.containsMatchIn(it) }.take(45)
-        val tail = lines.takeLast(55)
+        val headCount = if (exitCode == 0) 8 else 12
+        val tailCount = if (exitCode == 0) 18 else 30
+        val head = lines.take(headCount)
+        val middle = if (lines.size > headCount + tailCount) lines.drop(headCount).dropLast(tailCount) else emptyList()
+        val keyLines = middle.filter { importantRegex.containsMatchIn(it) }.take(if (exitCode == 0) 12 else 30)
+        val tail = if (lines.size > headCount) lines.takeLast(tailCount) else emptyList()
         val combined = buildString {
             appendLine(head.joinToString("\n"))
-            if (keyLines.isNotEmpty()) {
-                appendLine("... [filtered ${lines.size - 70} log lines; key diagnostic lines below] ...")
-                appendLine(keyLines.joinToString("\n"))
-            } else {
-                appendLine("... [filtered ${lines.size - 70} repetitive build lines] ...")
+            if (middle.isNotEmpty()) {
+                if (keyLines.isNotEmpty()) {
+                    appendLine("... [filtered ${middle.size} log lines; key lines below] ...")
+                    appendLine(keyLines.joinToString("\n"))
+                } else {
+                    appendLine("... [filtered ${middle.size} repetitive log lines] ...")
+                }
             }
-            append(tail.joinToString("\n"))
+            if (tail.isNotEmpty()) append(tail.joinToString("\n"))
         }
-        return if (combined.length > MAX_READ_CHARS) {
-            "... (truncated earlier output)\n" + combined.takeLast(MAX_READ_CHARS)
+        val hardCap = if (exitCode == 0) 2_800 else 6_000
+        return if (combined.length > hardCap) {
+            "... (truncated earlier output)\n" + combined.takeLast(hardCap)
         } else {
             combined
         }
