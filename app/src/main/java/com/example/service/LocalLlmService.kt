@@ -64,7 +64,7 @@ data class LocalLlmState(
     companion object {
         const val DEFAULT_PORT = 8080
         const val DEFAULT_CONTEXT_SIZE = 4096
-        const val DEFAULT_THREADS = 4
+        const val DEFAULT_THREADS = 6
     }
 }
 
