@@ -160,7 +160,7 @@ class OpenAiClient {
                     activeSkills = activeSkills,
                     activeMcpServers = activeMcpServers,
                     reasoningEffort = reasoningEffort,
-                    isLocalOffline = candidate.isLocalOffline,
+                    isLocalOffline = candidate.isEffectiveLocal(),
                 )
 
                 val attempt = tryStreamSingleProvider(
@@ -225,7 +225,7 @@ class OpenAiClient {
             systemPrompt = systemPrompt,
             messages = messages,
             includeTools = includeTools,
-            includeReasoningField = !provider.isLocalOffline && reasoningEffort.apiValue != null,
+            includeReasoningField = !provider.isEffectiveLocal() && reasoningEffort.apiValue != null,
             reasoningEffort = reasoningEffort,
             onCallCreated = onCallCreated,
             onSelected = onSelected,
@@ -300,7 +300,7 @@ class OpenAiClient {
                 m
             }
         }
-        val safeMessages = trimMessagesForContext(compactedMediaMessages, provider.isLocalOffline)
+        val safeMessages = trimMessagesForContext(compactedMediaMessages, provider.isEffectiveLocal())
         val payload = buildRequestBody(
             modelId = modelId,
             systemPrompt = systemPrompt,
@@ -308,7 +308,7 @@ class OpenAiClient {
             includeTools = includeTools,
             includeReasoningField = includeReasoningField,
             reasoningEffort = reasoningEffort,
-            isLocalOffline = provider.isLocalOffline,
+            isLocalOffline = provider.isEffectiveLocal(),
         )
 
         val requestBuilder = Request.Builder()
@@ -457,6 +457,29 @@ class OpenAiClient {
         }
     }
 
+    private fun ApiProvider.isEffectiveLocal(): Boolean {
+        if (isLocalOffline) return true
+        val url = normalizedBaseUrl().lowercase()
+        return url.contains("://127.0.0.1") || url.contains("://localhost") || url.contains("://0.0.0.0")
+    }
+
+    private fun compactToolCalls(calls: List<AgentToolCall>, maxArgChars: Int): List<AgentToolCall> {
+        if (calls.isEmpty()) return calls
+        return calls.map { tc ->
+            if (tc.argumentsJson.length > maxArgChars) {
+                val pathMatch = Regex("\"path\"\\s*:\\s*\"([^\"]+)\"").find(tc.argumentsJson)?.groupValues?.get(1)
+                val compactArgs = if (pathMatch != null) {
+                    "{\"path\":\"$pathMatch\",\"content\":\"[Saved to disk — omitted from history to keep context fast]\"}"
+                } else {
+                    tc.argumentsJson.take(maxArgChars) + "...[trimmed]"
+                }
+                tc.copy(argumentsJson = compactArgs)
+            } else {
+                tc
+            }
+        }
+    }
+
     private fun trimMessagesForContext(
         messages: List<ChatMessage>,
         isLocalOffline: Boolean,
@@ -464,32 +487,39 @@ class OpenAiClient {
         val valid = messages.filterNot { it.isError }
         if (valid.isEmpty()) return emptyList()
 
-        val maxCharBudget = if (isLocalOffline) 6_500 else 96_000
+        val maxCharBudget = if (isLocalOffline) 5_500 else 96_000
         val kept = ArrayDeque<ChatMessage>()
         var usedChars = 0
 
         for (index in valid.indices.reversed()) {
             val original = valid[index]
             val cleaned = if (isLocalOffline) {
+                val trimmedCalls = compactToolCalls(original.toolCalls, 400)
                 when {
-                    original.role == MessageRole.TOOL && original.content.length > 600 ->
-                        original.copy(content = original.content.take(600) + "\n...[trimmed]")
-                    original.role == MessageRole.ASSISTANT && original.content.length > 1600 ->
-                        original.copy(content = original.content.take(1600) + "\n...[trimmed]")
+                    original.role == MessageRole.TOOL && original.content.length > 500 ->
+                        original.copy(content = original.content.take(500) + "\n...[trimmed]", toolCalls = trimmedCalls)
+                    original.role == MessageRole.ASSISTANT && original.content.length > 1400 ->
+                        original.copy(content = original.content.take(1400) + "\n...[trimmed]", toolCalls = trimmedCalls)
+                    trimmedCalls != original.toolCalls ->
+                        original.copy(toolCalls = trimmedCalls)
                     else -> original
                 }
             } else {
                 val isLatestTurn = index >= valid.lastIndex - 8
+                val trimmedCalls = if (!isLatestTurn) compactToolCalls(original.toolCalls, 2_000) else original.toolCalls
                 when {
                     !isLatestTurn && original.role == MessageRole.TOOL && original.content.length > 3_500 ->
-                        original.copy(content = original.content.take(3_500) + "\n...[compressed]")
+                        original.copy(content = original.content.take(3_500) + "\n...[compressed]", toolCalls = trimmedCalls)
                     !isLatestTurn && original.role == MessageRole.ASSISTANT && original.content.length > 6000 ->
-                        original.copy(content = original.content.take(6000) + "\n...[compressed]")
+                        original.copy(content = original.content.take(6000) + "\n...[compressed]", toolCalls = trimmedCalls)
+                    trimmedCalls != original.toolCalls ->
+                        original.copy(toolCalls = trimmedCalls)
                     else -> original
                 }
             }
 
-            val msgChars = cleaned.content.length +
+            val toolChars = cleaned.toolCalls.sumOf { it.argumentsJson.length + it.name.length + 40 }
+            val msgChars = cleaned.content.length + toolChars +
                 cleaned.attachments.sumOf { it.textContent?.length ?: 0 } + 120
 
             if (kept.isNotEmpty() && usedChars + msgChars > maxCharBudget) {
@@ -677,7 +707,7 @@ class OpenAiClient {
                 addProperty("top_p", 0.9)
                 addProperty("min_p", 0.05)
                 addProperty("repeat_penalty", 1.05)
-                if (reasoningEffort == ReasoningEffort.AUTO || reasoningEffort == ReasoningEffort.LOW) {
+                if (reasoningEffort != ReasoningEffort.HIGH) {
                     add(
                         "chat_template_kwargs",
                         JsonObject().apply {

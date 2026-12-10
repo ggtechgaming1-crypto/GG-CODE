@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -63,7 +64,7 @@ data class LocalLlmState(
     companion object {
         const val DEFAULT_PORT = 8080
         const val DEFAULT_CONTEXT_SIZE = 4096
-        const val DEFAULT_THREADS = 6
+        const val DEFAULT_THREADS = 4
     }
 }
 
@@ -75,6 +76,7 @@ class LocalLlmService : Service() {
     private var healthMonitorJob: Job? = null
     private var processWatcherJob: Job? = null
     private val isStoppingIntentionally = AtomicBoolean(false)
+    private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -98,7 +100,7 @@ class LocalLlmService : Service() {
                 val threads = intent.getIntExtra(EXTRA_THREADS, LocalLlmState.DEFAULT_THREADS)
                     .coerceIn(1, 32)
                 val useVulkanGpu = intent.getBooleanExtra(EXTRA_USE_VULKAN, false)
-                val gpuLayers = intent.getIntExtra(EXTRA_GPU_LAYERS, 12).coerceIn(0, 999)
+                val gpuLayers = intent.getIntExtra(EXTRA_GPU_LAYERS, 0).coerceIn(0, 999)
 
                 promoteToForeground("Starting on-device server on 127.0.0.1:$port…")
                 launchLlamaServer(
@@ -126,7 +128,7 @@ class LocalLlmService : Service() {
         contextSize: Int,
         threads: Int,
         useVulkanGpu: Boolean = false,
-        gpuLayers: Int = 12,
+        gpuLayers: Int = 0,
         allowCpuFallback: Boolean = true,
     ) {
         terminateCurrentProcess(resetToStandby = false)
@@ -186,7 +188,7 @@ class LocalLlmService : Service() {
         val useGpuBackend = effectiveNgl > 0
         val batchSize = if (useGpuBackend) 128 else 512
         val ubatchSize = if (useGpuBackend) 64 else 256
-        val prefillThreads = (threads + 2).coerceIn(threads, 8)
+        val prefillThreads = (threads + 2).coerceIn(threads, 6)
         val deviceArgs = if (useGpuBackend) emptyList() else listOf("--device", "none")
         val devicePreview = if (useGpuBackend) "" else " --device none"
         val backendTag = if (useGpuBackend) "Vulkan GPU (-ngl $effectiveNgl, -b $batchSize)" else "CPU (--device none)"
@@ -242,7 +244,10 @@ class LocalLlmService : Service() {
                     } else {
                         "$nativeDir:$existingLdPath"
                     }
+                    environment()["GGML_VK_DISABLE_COOPMAT"] = "1"
+                    environment()["GGML_VK_DISABLE_INTEGER_DOT_PRODUCT"] = "1"
                 }
+                acquireWakeLock()
 
                 val process = processBuilder.start()
                 serverProcess = process
@@ -431,7 +436,26 @@ class LocalLlmService : Service() {
         stopSelf()
     }
 
+    private fun acquireWakeLock() {
+        runCatching {
+            if (wakeLock?.isHeld == true) return
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "GGCode::LocalLlmWakeLock").apply {
+                setReferenceCounted(false)
+                acquire(60 * 60 * 1000L)
+            }
+        }
+    }
+
+    private fun releaseWakeLock() {
+        runCatching {
+            if (wakeLock?.isHeld == true) wakeLock?.release()
+            wakeLock = null
+        }
+    }
+
     private fun terminateCurrentProcess(resetToStandby: Boolean) {
+        releaseWakeLock()
         healthMonitorJob?.cancel()
         healthMonitorJob = null
         logReaderJob?.cancel()
@@ -565,8 +589,8 @@ class LocalLlmService : Service() {
             port: Int = LocalLlmState.DEFAULT_PORT,
             contextSize: Int = LocalLlmState.DEFAULT_CONTEXT_SIZE,
             threads: Int = LocalLlmState.DEFAULT_THREADS,
-            useVulkanGpu: Boolean = true,
-            gpuLayers: Int = 99,
+            useVulkanGpu: Boolean = false,
+            gpuLayers: Int = 0,
         ) {
             val intent = Intent(context, LocalLlmService::class.java).apply {
                 action = ACTION_START
