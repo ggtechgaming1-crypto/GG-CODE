@@ -471,19 +471,38 @@ class OpenAiClient {
         return url.contains("://127.0.0.1") || url.contains("://localhost") || url.contains("://0.0.0.0")
     }
 
+    private fun sanitizeToolArgsJson(rawArgs: String): String {
+        val trimmed = rawArgs.trim()
+        if (trimmed.isEmpty()) return "{}"
+        val isValidObj = runCatching { JsonParser.parseString(trimmed).isJsonObject }.getOrDefault(false)
+        if (isValidObj) return trimmed
+        return JsonObject().apply {
+            addProperty("_malformed_args", trimmed.take(200))
+        }.toString()
+    }
+
     private fun compactToolCalls(calls: List<AgentToolCall>, maxArgChars: Int): List<AgentToolCall> {
         if (calls.isEmpty()) return calls
         return calls.map { tc ->
             if (tc.argumentsJson.length > maxArgChars) {
-                val pathMatch = Regex("\"path\"\\s*:\\s*\"([^\"]+)\"").find(tc.argumentsJson)?.groupValues?.get(1)
-                val compactArgs = if (pathMatch != null) {
-                    "{\"path\":\"$pathMatch\",\"content\":\"[Saved to disk — omitted from history to keep context fast]\"}"
-                } else {
-                    tc.argumentsJson.take(maxArgChars) + "...[trimmed]"
+                val parsed = runCatching { JsonParser.parseString(tc.argumentsJson).asJsonObject }.getOrNull()
+                val compactObj = JsonObject().apply {
+                    val pathVal = parsed?.get("path")?.takeIf { !it.isJsonNull }?.asString
+                        ?: Regex("\"path\"\\s*:\\s*\"([^\"]+)\"").find(tc.argumentsJson)?.groupValues?.get(1)
+                    val cmdVal = parsed?.get("command")?.takeIf { !it.isJsonNull }?.asString
+                    if (!pathVal.isNullOrBlank()) {
+                        addProperty("path", pathVal)
+                        addProperty("content", "[Saved to disk — omitted from history to keep context fast]")
+                    } else if (!cmdVal.isNullOrBlank()) {
+                        addProperty("command", cmdVal.take(300))
+                    } else {
+                        addProperty("summary", "[Tool arguments omitted from history to keep context fast]")
+                    }
                 }
-                tc.copy(argumentsJson = compactArgs)
+                tc.copy(argumentsJson = compactObj.toString())
             } else {
-                tc
+                val safeArgs = sanitizeToolArgsJson(tc.argumentsJson)
+                if (safeArgs != tc.argumentsJson) tc.copy(argumentsJson = safeArgs) else tc
             }
         }
     }
@@ -495,17 +514,18 @@ class OpenAiClient {
         val valid = messages.filterNot { it.isError }
         if (valid.isEmpty()) return emptyList()
 
-        val maxCharBudget = if (isLocalOffline) 5_500 else 96_000
+        val maxCharBudget = if (isLocalOffline) 8_000 else 96_000
         val kept = ArrayDeque<ChatMessage>()
         var usedChars = 0
+        var firstKeptIndex = valid.size
 
         for (index in valid.indices.reversed()) {
             val original = valid[index]
             val cleaned = if (isLocalOffline) {
                 val trimmedCalls = compactToolCalls(original.toolCalls, 400)
                 when {
-                    original.role == MessageRole.TOOL && original.content.length > 500 ->
-                        original.copy(content = original.content.take(500) + "\n...[trimmed]", toolCalls = trimmedCalls)
+                    original.role == MessageRole.TOOL && original.content.length > 600 ->
+                        original.copy(content = original.content.take(600) + "\n...[trimmed]", toolCalls = trimmedCalls)
                     original.role == MessageRole.ASSISTANT && original.content.length > 1400 ->
                         original.copy(content = original.content.take(1400) + "\n...[trimmed]", toolCalls = trimmedCalls)
                     trimmedCalls != original.toolCalls ->
@@ -534,8 +554,35 @@ class OpenAiClient {
                 break
             }
             kept.addFirst(cleaned)
+            firstKeptIndex = index
             usedChars += msgChars
         }
+
+        // Remove orphaned leading TOOL outputs that lost their parent ASSISTANT tool_call
+        while (kept.isNotEmpty() && kept.first().role == MessageRole.TOOL) {
+            kept.removeFirst()
+        }
+
+        // Always keep an anchor USER message so strict Jinja templates (e.g. Qwen3.5) never fail
+        if (kept.firstOrNull()?.role != MessageRole.USER) {
+            val earlierUser = valid
+                .take(firstKeptIndex.coerceAtMost(valid.size))
+                .lastOrNull { it.role == MessageRole.USER }
+            val anchorUser = earlierUser ?: if (kept.none { it.role == MessageRole.USER }) {
+                valid.lastOrNull { it.role == MessageRole.USER }
+            } else {
+                null
+            }
+            if (anchorUser != null) {
+                val safeUser = if (isLocalOffline && anchorUser.content.length > 2_000) {
+                    anchorUser.copy(content = anchorUser.content.take(2_000) + "\n...[trimmed]")
+                } else {
+                    anchorUser
+                }
+                kept.addFirst(safeUser)
+            }
+        }
+
         return kept.toList()
     }
 
@@ -674,7 +721,7 @@ class OpenAiClient {
                                                 "function",
                                                 JsonObject().apply {
                                                     addProperty("name", tc.name)
-                                                    addProperty("arguments", tc.argumentsJson)
+                                                    addProperty("arguments", sanitizeToolArgsJson(tc.argumentsJson))
                                                 },
                                             )
                                             toolCallExtraContent[tc.id]?.let { extra ->
@@ -702,6 +749,18 @@ class OpenAiClient {
                     }
                 }
             }
+        }
+
+        val hasUserMsg = (0 until messagesArray.size()).any { idx ->
+            messagesArray[idx].asJsonObject.get("role")?.asString == "user"
+        }
+        if (!hasUserMsg) {
+            messagesArray.add(
+                JsonObject().apply {
+                    addProperty("role", "user")
+                    addProperty("content", "Continue the task.")
+                },
+            )
         }
 
         return JsonObject().apply {

@@ -360,9 +360,24 @@ object AgentFileTools {
     }
 
     fun parseToolCallPreview(name: String, argumentsJson: String): Pair<String, String> {
-        val args = runCatching {
+        val parsedArgsResult = runCatching {
             JsonParser.parseString(argumentsJson).asJsonObject
-        }.getOrElse { JsonObject() }
+        }.recoverCatching {
+            val reader = com.google.gson.stream.JsonReader(java.io.StringReader(argumentsJson)).apply {
+                isLenient = true
+            }
+            JsonParser.parseReader(reader).asJsonObject
+        }
+        if (parsedArgsResult.isFailure && argumentsJson.trim().isNotEmpty() && argumentsJson.trim() != "{}") {
+            val trimmed = argumentsJson.trim()
+            val hint = if (!trimmed.endsWith("}")) {
+                "JSON was truncated at ${trimmed.length} chars (likely hit context/output limit). Write shorter concise code or split edits using patch_file."
+            } else {
+                "Ensure valid JSON string escaping for quotes and newlines."
+            }
+            error("Malformed JSON arguments for '$toolName'. $hint")
+        }
+        val args = parsedArgsResult.getOrElse { JsonObject() }
 
         val path = args.get("path")?.takeIf { !it.isJsonNull }?.asString?.trim().orEmpty()
         val repo = args.get("repo")?.takeIf { !it.isJsonNull }?.asString?.trim().orEmpty()
@@ -506,8 +521,10 @@ object AgentFileTools {
             }
             TOOL_WRITE_FILE -> {
                 require(projectRoot.isNotBlank()) { "No local project folder is configured for this session." }
-                val path = args.get("path")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
-                val content = args.get("content")?.takeIf { !it.isJsonNull }?.asString
+                val path = (args.get("path") ?: args.get("file_path") ?: args.get("filename"))
+                    ?.takeIf { !it.isJsonNull }?.asString.orEmpty()
+                val content = (args.get("content") ?: args.get("file_content") ?: args.get("code") ?: args.get("text"))
+                    ?.takeIf { !it.isJsonNull }?.asString
                     ?: error("Missing required 'content' argument for write_file.")
                 writeFile(projectRoot, path, content).getOrThrow()
             }

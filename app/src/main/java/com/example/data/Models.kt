@@ -146,7 +146,7 @@ data class LocalEngineConfig(
     val modelPath: String = "",
     val modelDisplayName: String = "",
     val port: Int = 8080,
-    val contextSize: Int = 4096,
+    val contextSize: Int = 8192,
     val threads: Int = 4,
     val useVulkanGpu: Boolean = false,
     val gpuLayers: Int = 0,
