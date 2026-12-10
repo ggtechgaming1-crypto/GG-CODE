@@ -188,7 +188,10 @@ class LocalLlmService : Service() {
         val useGpuBackend = effectiveNgl > 0
         val batchSize = if (useGpuBackend) 128 else 512
         val ubatchSize = if (useGpuBackend) 64 else 256
-        val prefillThreads = (threads + 2).coerceIn(threads, 6)
+        val safeThreads = threads.coerceIn(1, 6)
+        val prefillThreads = (safeThreads + 2).coerceIn(safeThreads, 6)
+        val flashAttn = if (useGpuBackend) "off" else "on"
+        val backendTag = if (useGpuBackend) "GPU" else "CPU ${safeThreads}T"
         val deviceArgs = if (useGpuBackend) emptyList() else listOf("--device", "none")
         val devicePreview = if (useGpuBackend) "" else " --device none"
         val backendTag = if (useGpuBackend) "Vulkan GPU (-ngl $effectiveNgl, -b $batchSize)" else "CPU (--device none)"
@@ -203,7 +206,7 @@ class LocalLlmService : Service() {
             statusDetail = "Loading $modelName ($backendTag) on 127.0.0.1:$port…",
             errorMessage = null,
             recentLogs = listOf(
-                "$ ${binaryFile.name} -m ${modelFile.absolutePath} --host 127.0.0.1 --port $port -c $contextSize -t $threads -tb $prefillThreads$devicePreview -ngl $effectiveNgl --jinja -fa on -ctk q8_0 -ctv q8_0 --cache-reuse 256 -np 1 -b $batchSize -ub $ubatchSize",
+                "[$backendTag] $ ${binaryFile.name} -m ${modelFile.absolutePath} --host 127.0.0.1 --port $port -c $contextSize -t $safeThreads -tb $prefillThreads$devicePreview -ngl $effectiveNgl --jinja -fa $flashAttn -np 1 -b $batchSize -ub $ubatchSize",
             ),
             startedAt = System.currentTimeMillis(),
         )
@@ -217,21 +220,21 @@ class LocalLlmService : Service() {
                     add("--host"); add("127.0.0.1")
                     add("--port"); add(port.toString())
                     add("-c"); add(contextSize.toString())
-                    add("-t"); add(threads.toString())
+                    add("-t"); add(safeThreads.toString())
                     add("-tb"); add(prefillThreads.toString())
                     addAll(deviceArgs)
                     add("-ngl"); add(effectiveNgl.toString())
                     add("--jinja")
-                    add("-fa"); add("on")
-                    add("-ctk"); add("q8_0")
-                    add("-ctv"); add("q8_0")
-                    add("--cache-reuse"); add("256")
+                    add("-fa"); add(flashAttn)
+                    // removed for max CPU speed: add("-ctk"); add("q8_0")
+                    // removed for max CPU speed: add("-ctv"); add("q8_0")
+                    // removed for max CPU speed: add("--cache-reuse"); add("256")
                     add("-np"); add("1")
                     add("-b"); add(batchSize.toString())
                     add("-ub"); add(ubatchSize.toString())
                     val kvCacheDir = java.io.File(cacheDir, "kv_cache").apply { mkdirs() }
                     LocalSlotCacheManager.configure(kvCacheDir, port)
-                    add("--slot-save-path"); add(kvCacheDir.absolutePath)
+                    // removed disk overhead: add("--slot-save-path"); add(kvCacheDir.absolutePath)
                 }
 
                 val processBuilder = ProcessBuilder(command).apply {
@@ -244,8 +247,14 @@ class LocalLlmService : Service() {
                     } else {
                         "$nativeDir:$existingLdPath"
                     }
-                    environment()["GGML_VK_DISABLE_COOPMAT"] = "1"
-                    environment()["GGML_VK_DISABLE_INTEGER_DOT_PRODUCT"] = "1"
+                    if (useGpuBackend) {
+                        environment()["GGML_VK_DISABLE_F16"] = "1"
+                        environment()["GGML_VK_DISABLE_COOPMAT"] = "1"
+                        environment()["GGML_VK_DISABLE_COOPMAT2"] = "1"
+                        environment()["GGML_VK_DISABLE_INTEGER_DOT_PRODUCT"] = "1"
+                    } else {
+                        environment()["GGML_VK_VISIBLE_DEVICES"] = ""
+                    }
                 }
                 acquireWakeLock()
 
