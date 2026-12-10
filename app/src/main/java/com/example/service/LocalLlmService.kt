@@ -191,7 +191,7 @@ class LocalLlmService : Service() {
         val safeThreads = threads.coerceIn(1, 6)
         val prefillThreads = (safeThreads + 2).coerceIn(safeThreads, 6)
         val flashAttn = if (useGpuBackend) "off" else "on"
-        val backendTag = if (useGpuBackend) "GPU" else "CPU ${safeThreads}T"
+        val modeTag = if (useGpuBackend) "GPU" else "CPU ${safeThreads}T"
         val deviceArgs = if (useGpuBackend) emptyList() else listOf("--device", "none")
         val devicePreview = if (useGpuBackend) "" else " --device none"
         val backendTag = if (useGpuBackend) "Vulkan GPU (-ngl $effectiveNgl, -b $batchSize)" else "CPU (--device none)"
@@ -206,7 +206,7 @@ class LocalLlmService : Service() {
             statusDetail = "Loading $modelName ($backendTag) on 127.0.0.1:$port…",
             errorMessage = null,
             recentLogs = listOf(
-                "[$backendTag] $ ${binaryFile.name} -m ${modelFile.absolutePath} --host 127.0.0.1 --port $port -c $contextSize -t $safeThreads -tb $prefillThreads$devicePreview -ngl $effectiveNgl --jinja -fa $flashAttn -np 1 -b $batchSize -ub $ubatchSize",
+                "[$modeTag] $ ${binaryFile.name} -m ${modelFile.absolutePath} --host 127.0.0.1 --port $port -c $contextSize -t $safeThreads -tb $prefillThreads$devicePreview -ngl $effectiveNgl --jinja -fa $flashAttn -np 1 -b $batchSize -ub $ubatchSize",
             ),
             startedAt = System.currentTimeMillis(),
         )
