@@ -27,6 +27,7 @@ jobs:
           echo "ANDROID_NDK_HOME=/tmp/android-ndk/android-ndk-r26d" >> $GITHUB_ENV
 
       - name: Cache llama-server ARM64 Vulkan binary
+        if: hashFiles('app/src/main/jniLibs/arm64-v8a/libllama_server.so') == ''
         id: cache-llama
         uses: actions/cache@v4
         with:
@@ -34,7 +35,7 @@ jobs:
           key: llama-server-arm64-vulkan-v3
 
       - name: Build llama-server for Android ARM64 (Vulkan GPU + CPU)
-        if: steps.cache-llama.outputs.cache-hit != 'true'
+        if: hashFiles('app/src/main/jniLibs/arm64-v8a/libllama_server.so') == '' && steps.cache-llama.outputs.cache-hit != 'true'
         run: |
           git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/KhronosGroup/Vulkan-Hpp /tmp/Vulkan-Hpp
           mkdir -p /tmp/vulkan-inc

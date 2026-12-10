@@ -375,7 +375,7 @@ object AgentFileTools {
             } else {
                 "Ensure valid JSON string escaping for quotes and newlines."
             }
-            error("Malformed JSON arguments for '$toolName'. $hint")
+            error("Malformed JSON arguments for '$name'. $hint")
         }
         val args = parsedArgsResult.getOrElse { JsonObject() }
 
