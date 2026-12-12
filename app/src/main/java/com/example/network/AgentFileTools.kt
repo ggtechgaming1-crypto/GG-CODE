@@ -32,7 +32,7 @@ object AgentFileTools {
     const val TOOL_PATCH_FILE = "patch_file"
 
     private const val MAX_LIST_ENTRIES = 250
-    private const val MAX_READ_CHARS = 14_000
+    private const val MAX_READ_CHARS = 26_000
     private val IGNORED_DIRS = setOf(
         ".git",
         ".gradle",
@@ -1765,11 +1765,10 @@ python3 "${'$'}TOOLS_DIR/check_apk.py" "${'$'}OUT_APK" "${'$'}EXPECTED_PKG"
                 cached.fullFileRead
             if (alreadyCovered) {
                 return@runCatching buildString {
-                    appendLine("[AUTO-MEMORY CACHE HIT: FILE UNCHANGED]")
-                    appendLine("File: $cleanRel (${cached.totalLines} lines, ${cached.fileSize} bytes)")
-                    appendLine("Status: Already read in this chat and NOT modified since last read.")
+                    appendLine("[LOOP-GUARD BLOCKED: FILE UNCHANGED]")
+                    appendLine("File: $cleanRel (${cached.totalLines} lines, ${cached.fileSize} bytes) — already read in full and NOT modified.")
                     appendLine("Remembered Notes: ${cached.digest}")
-                    appendLine("Action: Skip re-reading and proceed directly to patching/building. Pass force_refresh=true only if you strictly need raw lines again.")
+                    appendLine("STOP re-reading this file. Apply your edit now using patch_file or write_file, or move to the next step.")
                 }.trimEnd()
             }
         }

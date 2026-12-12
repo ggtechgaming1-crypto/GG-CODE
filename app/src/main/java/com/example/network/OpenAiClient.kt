@@ -514,7 +514,7 @@ class OpenAiClient {
         val valid = messages.filterNot { it.isError }
         if (valid.isEmpty()) return emptyList()
 
-        val maxCharBudget = if (isLocalOffline) 8_000 else 44_000
+        val maxCharBudget = if (isLocalOffline) 8_000 else 64_000
         val kept = ArrayDeque<ChatMessage>()
         var usedChars = 0
         var firstKeptIndex = valid.size
@@ -533,13 +533,13 @@ class OpenAiClient {
                     else -> original
                 }
             } else {
-                val isLatestTurn = index >= valid.lastIndex - 3
-                val trimmedCalls = if (!isLatestTurn) compactToolCalls(original.toolCalls, 400) else original.toolCalls
+                val isLatestTurn = index >= valid.lastIndex - 7
+                val trimmedCalls = if (!isLatestTurn) compactToolCalls(original.toolCalls, 800) else original.toolCalls
                 when {
-                    !isLatestTurn && original.role == MessageRole.TOOL && original.content.length > 1_200 ->
-                        original.copy(content = original.content.take(1_200) + "\n...[compressed]", toolCalls = trimmedCalls)
-                    !isLatestTurn && original.role == MessageRole.ASSISTANT && original.content.length > 2_500 ->
-                        original.copy(content = original.content.take(2_500) + "\n...[compressed]", toolCalls = trimmedCalls)
+                    !isLatestTurn && original.role == MessageRole.TOOL && original.content.length > 3_200 ->
+                        original.copy(content = original.content.take(3_200) + "\n...[compressed]", toolCalls = trimmedCalls)
+                    !isLatestTurn && original.role == MessageRole.ASSISTANT && original.content.length > 4_000 ->
+                        original.copy(content = original.content.take(4_000) + "\n...[compressed]", toolCalls = trimmedCalls)
                     trimmedCalls != original.toolCalls ->
                         original.copy(toolCalls = trimmedCalls)
                     else -> original
