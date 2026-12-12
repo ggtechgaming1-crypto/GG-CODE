@@ -146,6 +146,7 @@ fun ChatScreen(
     onSelectModel: (providerId: String, modelId: String) -> Unit,
     onSelectReasoningEffort: (ReasoningEffort) -> Unit,
     onToggleToolsEnabled: (Boolean) -> Unit = {},
+    onToggleGitHubMode: (Boolean) -> Unit = {},
     onSendMessage: (String, List<ChatAttachment>) -> Unit,
     onDeleteMessage: (String) -> Unit = {},
     onRemoveAttachment: (String, String) -> Unit = { _, _ -> },
@@ -614,6 +615,18 @@ fun ChatScreen(
                                 )
                             },
                             modifier = Modifier.testTag("tools_toggle_chip"),
+                        )
+                        val githubModeActive = session?.githubFriendlyMode ?: false
+                        FilterChip(
+                            selected = githubModeActive,
+                            onClick = { onToggleGitHubMode(!githubModeActive) },
+                            label = {
+                                Text(
+                                    text = if (githubModeActive) "Mode: GitHub" else "Mode: APK",
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
+                            },
+                            modifier = Modifier.testTag("github_mode_toggle_chip"),
                         )
                         Text(
                             text = "Effort:",

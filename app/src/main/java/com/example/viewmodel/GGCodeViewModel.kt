@@ -217,6 +217,10 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
         updateSession(sessionId) { it.copy(toolsDisabled = !enabled) }
     }
 
+    fun updateSessionGitHubMode(sessionId: String, enabled: Boolean) {
+        updateSession(sessionId) { it.copy(githubFriendlyMode = enabled) }
+    }
+
     fun clearSessionMessages(sessionId: String) {
         voiceManager.stopSpeaking()
         LocalSlotCacheManager.deleteSessionCache(sessionId)
@@ -460,6 +464,7 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
                         activeMcpServers = snapshot.mcpServers,
                         reasoningEffort = currentSession.reasoningEffort,
                         toolsEnabled = !currentSession.toolsDisabled,
+                        githubFriendlyMode = currentSession.githubFriendlyMode,
                     ).collect { event ->
                         when (event) {
                             is StreamEvent.ProviderSelected -> {
@@ -586,7 +591,7 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
                         call.name == AgentFileTools.TOOL_WRITE_FILE ||
                             call.name == AgentFileTools.TOOL_PATCH_FILE ||
                             (call.name == AgentFileTools.TOOL_RUN_TERMUX &&
-                                Regex("""(?i)(apktool\s+b|apksigner|zipalign|keytool|gradlew|kotlinc|javac|sed\s+-i|tee\s|cat\s*<<)""")
+                                Regex("""(?i)(apktool\s+b|apksigner|zipalign|keytool|gradlew|kotlinc|javac|d8\b|aapt2\b|build\.sh|newapp\.sh|apkbuild\.sh|check_apk|python3\b|bash\s+|sh\s+|git\s+(?:init|add|commit|push)|sed\s+-i|tee\s|cat\s*<<)""")
                                     .containsMatchIn(call.argumentsJson))
                     }
                     readOnlyStreak = if (hasWriteOrBuild) 0 else readOnlyStreak + 1
@@ -742,24 +747,52 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
                         }
 
                         val sameErrorBreaker = if (finalCall.status == ToolCallStatus.FAILED && finalCall.resultOutput.isNotBlank()) {
-                            val currentErrSig = finalCall.resultOutput
+                            val errLines = finalCall.resultOutput
                                 .lineSequence()
-                                .firstOrNull { it.contains("error", ignoreCase = true) || it.startsWith("Exit code:") || it.startsWith("Tool error:") }
-                                .orEmpty()
-                                .trim()
-                                .take(120)
-                            val prevSameError = currentErrSig.length >= 12 && latestSession.messages
-                                .filter { it.role == MessageRole.TOOL && it.toolName == finalCall.name }
-                                .takeLast(2)
-                                .any { it.content.contains(currentErrSig) }
-                            if (prevSameError) {
-                                "\n\n[GG CODE CIRCUIT-BREAKER]: The exact same error happened twice in a row. STOP repeating the same fix. State the root cause in 1-2 lines and apply a DIFFERENT approach."
+                                .map { it.trim() }
+                                .filter { line ->
+                                    line.isNotBlank() &&
+                                        !line.startsWith("Exit code:", ignoreCase = true) &&
+                                        !line.startsWith("Command:", ignoreCase = true) &&
+                                        !line.startsWith("STDOUT:", ignoreCase = true) &&
+                                        !line.startsWith("STDERR:", ignoreCase = true)
+                                }
+                                .toList()
+                            val primaryErr = errLines.firstOrNull { line ->
+                                line.contains("error:", ignoreCase = true) ||
+                                    line.contains("Exception") ||
+                                    line.contains("not found", ignoreCase = true) ||
+                                    line.startsWith("Tool error:", ignoreCase = true) ||
+                                    line.startsWith("Security block:", ignoreCase = true) ||
+                                    line.contains("FAILED")
+                            }.orEmpty().take(110)
+                            val symbolLine = errLines.firstOrNull { line ->
+                                line.startsWith("symbol:", ignoreCase = true) ||
+                                    line.startsWith("cannot find symbol", ignoreCase = true) ||
+                                    line.startsWith("Caused by:", ignoreCase = true)
+                            }.orEmpty().take(80)
+                            val currentErrSig = if (symbolLine.isNotBlank() && symbolLine != primaryErr) {
+                                "$primaryErr | $symbolLine"
+                            } else {
+                                primaryErr
+                            }
+                            val repeatCount = if (primaryErr.length >= 16) {
+                                latestSession.messages
+                                    .filter { it.role == MessageRole.TOOL && it.toolName == finalCall.name }
+                                    .takeLast(4)
+                                    .count { prev ->
+                                        prev.content.contains(primaryErr) &&
+                                            (symbolLine.isBlank() || prev.content.contains(symbolLine))
+                                    }
+                            } else 0
+                            if (repeatCount >= 2) {
+                                "\n\n[GG CODE CIRCUIT-BREAKER]: The exact same specific error ('$currentErrSig') has now failed ${repeatCount + 1} times. STOP repeating the same fix. State the root cause in 1-2 lines and apply a DIFFERENT approach."
                             } else ""
                         } else ""
 
                         val stallNudge = buildString {
                             append(sameErrorBreaker)
-                            if (readOnlyStreak >= 4 && callIndex == receivedToolCalls.lastIndex) {
+                            if (readOnlyStreak >= 5 && callIndex == receivedToolCalls.lastIndex) {
                                 if (latestState.allActiveSkills.hasApkOrReaSkillEnabled()) {
                                     append("\n\n[GG CODE ANTI-STALL]: You have spent $readOnlyStreak consecutive turns only reading/scanning without editing or building. STOP inspecting and run the patch, compile, and sign steps NOW.")
                                 } else {

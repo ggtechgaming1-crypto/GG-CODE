@@ -238,6 +238,11 @@ fun GGCodeApp(
                                     viewModel.updateSessionToolsEnabled(sessionId, enabled)
                                 }
                             },
+                            onToggleGitHubMode = { enabled ->
+                                uiState.activeSessionId?.let { sessionId ->
+                                    viewModel.updateSessionGitHubMode(sessionId, enabled)
+                                }
+                            },
                             onSendMessage = { text, attachments -> viewModel.sendMessage(text, attachments) },
                             onStopGeneration = { viewModel.stopGeneration() },
                             onClearMessages = {

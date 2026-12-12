@@ -80,6 +80,7 @@ data class Session(
     val activeModelId: String? = null,
     val reasoningEffort: ReasoningEffort = ReasoningEffort.AUTO,
     val toolsDisabled: Boolean = false,
+    val githubFriendlyMode: Boolean = false,
     val totalInputTokens: Long = 0L,
     val totalOutputTokens: Long = 0L,
     val messages: List<ChatMessage> = emptyList(),

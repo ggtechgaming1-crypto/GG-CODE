@@ -125,6 +125,7 @@ class OpenAiClient {
         activeMcpServers: List<McpServerConfig>,
         reasoningEffort: ReasoningEffort,
         toolsEnabled: Boolean = true,
+        githubFriendlyMode: Boolean = false,
     ): Flow<StreamEvent> = channelFlow {
         val candidates = buildProviderQueue(
             primaryProvider = primaryProvider,
@@ -164,6 +165,7 @@ class OpenAiClient {
                     reasoningEffort = reasoningEffort,
                     isLocalOffline = candidate.isEffectiveLocal(),
                     messages = messages,
+                    githubFriendlyMode = githubFriendlyMode,
                 )
 
                 val attempt = tryStreamSingleProvider(
@@ -881,6 +883,7 @@ class OpenAiClient {
         reasoningEffort: ReasoningEffort,
         isLocalOffline: Boolean = false,
         messages: List<ChatMessage> = emptyList(),
+        githubFriendlyMode: Boolean = false,
     ): String = if (isLocalOffline) {
         buildString {
             appendLine("You are GG Code, a fast offline Android coding agent.")
@@ -888,6 +891,11 @@ class OpenAiClient {
             if (projectName.isNotBlank()) appendLine("Project: $projectName")
             if (projectPath.isNotBlank()) appendLine("Workspace: $projectPath")
             appendLine("Prefer patch_file for small edits instead of rewriting whole files. Use list_files, read_file, write_file, and run_termux as needed.")
+            if (githubFriendlyMode) {
+                appendLine("Mode: GitHub-friendly Gradle/Kotlin Android project with .github/workflows/build.yml and .gitignore (do NOT run heavy Gradle builds in Termux).")
+            } else {
+                appendLine("Mode: Local APK-friendly Pure Java Android build via Termux. For new apps, run 'bash /storage/emulated/0/.ggcode_tools/newapp.sh <pkg> <AppName>' first, then 'bash build.sh'.")
+            }
             if (activeSkills.hasApkOrReaSkillEnabled()) {
                 appendLine("APK Toolkit (/storage/emulated/0/.ggcode_tools/): Termux has no native zipalign binary and requires --aapt /data/data/com.termux/files/usr/bin/aapt2. For decompiled apktool trees, run 'bash /storage/emulated/0/.ggcode_tools/apkbuild.sh <decompiled_dir> <final_signed.apk> <expected_package>'. For new Java APKs, compile with aapt2 + javac (-source 8 -target 8) + d8 + zipalign_py.py + apksigner sign, then verify with check_apk.py.")
             }
@@ -908,6 +916,13 @@ class OpenAiClient {
             }
             appendLine("You have built-in workspace tools: $toolListText.")
             appendLine("Smart Workflow (Zero Loops): Use file_outline or search_in_files first to locate exact line numbers, then read_file with start_line/end_line for targeted edits. Use patch_file for edits — if patch_file fails, copy directly from the closest-lines snippet returned in its error instead of re-reading the whole file. Once the task builds and passes verification, STOP immediately — do NOT do unrequested polish or extra rebuilds.")
+            if (githubFriendlyMode) {
+                appendLine("[BUILD MODE: GITHUB-FRIENDLY (GRADLE + CI)]")
+                appendLine("Target a clean, standard GitHub repository structure: Gradle Kotlin DSL (settings.gradle.kts, build.gradle.kts, app/build.gradle.kts), Kotlin + Jetpack Compose/Material3 (or modern Android structure), a ready-to-run .github/workflows/build.yml APK workflow, and a clean .gitignore (ignoring build/, .gradle/, *.apk, *.aab, *.jks, *.keystore). Do NOT attempt heavy Gradle compilation inside Termux — generate complete, clean source files ready to push to GitHub.")
+            } else {
+                appendLine("[BUILD MODE: LOCAL APK-FRIENDLY (DIRECT TERMUX BUILD)]")
+                appendLine("Target a fast, install-ready Pure Java Android APK compiled directly on-device via Termux (zero Gradle, zero Kotlin, zero AndroidX). For any new app, FIRST run 'bash /storage/emulated/0/.ggcode_tools/newapp.sh <pkg> \"<AppName>\"' — it scaffolds AndroidManifest.xml, adaptive vector icon, themes, debug keystore, and a verified working build.sh (root classes.dex + ZIP_STORED resources.arsc + zipalign_py.py + apksigner + check_apk.py) in 1 step. Put pure-Java logic in <Name>Engine.java (zero android.* imports, testable with plain javac && java) and UI in MainActivity.java (set includeFontPadding(false) and flexible layout_weight so large display numbers never clip). For scripts >400 chars, save via write_file and run bash/python3 instead of long inline heredocs.")
+            }
             if (apkSkillEnabled) {
                 appendLine("Built-in APK Toolkit is pre-installed at /storage/emulated/0/.ggcode_tools/ (apkbuild.sh, zipalign_py.py, sanitize_res.py, strip_split_attrs.py, check_apk.py). Note: Termux has no native zipalign binary and requires --aapt /data/data/com.termux/files/usr/bin/aapt2; use 'bash /storage/emulated/0/.ggcode_tools/apkbuild.sh <decompiled_dir> <final_signed.apk> <expected_package>' to sanitize, strip App-Bundle splits, compile, 4-byte align, sign, and verify in one shot.")
             }

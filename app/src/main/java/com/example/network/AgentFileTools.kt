@@ -613,7 +613,7 @@ object AgentFileTools {
                 require(command.isNotBlank()) { "Missing required 'command' argument for run_termux." }
                 val workdir = args.get("workdir")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
                 val timeoutSec = args.get("timeout_sec")?.takeIf { !it.isJsonNull }?.asInt ?: 180
-                runTermuxCommand(
+                val termuxOut = runTermuxCommand(
                     context = context,
                     projectRoot = projectRoot,
                     command = command,
@@ -622,6 +622,13 @@ object AgentFileTools {
                     onProgress = onProgress,
                     apkSkillEnabled = apkSkillEnabled,
                 ).getOrThrow()
+                if (command.length > 1400 && command.contains("<<") &&
+                    termuxOut.startsWith("Exit code:") && !termuxOut.startsWith("Exit code: 0")
+                ) {
+                    termuxOut + "\n[GG CODE TIP]: Long inline heredoc commands can truncate or break quoting. Write the script with write_file (e.g. helper.py or build.sh) and run it via 'python3 helper.py' or 'bash build.sh'."
+                } else {
+                    termuxOut
+                }
             }
             TOOL_PATCH_FILE -> {
                 val path = args.get("path")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
@@ -658,11 +665,9 @@ object AgentFileTools {
         require(oldText.isNotEmpty()) { "Missing required 'old_text' for patch_file." }
 
         val rootDir = File(projectRoot).canonicalFile
-        val cleanedRel = relativePath.trim().replace('\\', '/').trimStart('/')
-        val target = File(rootDir, cleanedRel).canonicalFile
-        require(target.path == rootDir.path || target.path.startsWith(rootDir.path + File.separator)) {
-            "Security block: patch_file cannot modify files outside the active workspace."
-        }
+        val target = resolveSafeFile(projectRoot, relativePath).getOrThrow()
+        val cleanedRel = runCatching { target.relativeTo(rootDir).path.replace('\\', '/') }
+            .getOrDefault(relativePath.trim().replace('\\', '/').trimStart('/'))
         require(target.exists() && target.isFile) { "File not found: $relativePath" }
 
         val rawContent = target.readText(Charsets.UTF_8)
@@ -987,7 +992,7 @@ object AgentFileTools {
             val resolvedTarget = runCatching { File(normPath).canonicalFile.path.trimEnd('/') }.getOrDefault(normPath)
             val isSharedTools = resolvedTarget == globalToolsCanonical || resolvedTarget.startsWith("$globalToolsCanonical/")
             if (!isSharedTools && resolvedTarget != rootCanonical && !resolvedTarget.startsWith("$rootCanonical/")) {
-                error("Security block: run_termux can only access files inside the active workspace ($rootCanonical). Outside storage path blocked: $resolvedTarget")
+                error("Security block: run_termux can only access paths inside the active workspace ($rootCanonical) or shared tools ($globalToolsCanonical). Blocked path: $resolvedTarget. Allowed alternatives: use relative paths inside $rootCanonical, or call list_files / search_in_files / read_file.")
             }
         }
 
@@ -1058,10 +1063,172 @@ object AgentFileTools {
             val dir = File("/storage/emulated/0/.ggcode_tools").apply { mkdirs() }
             val verFile = File(dir, ".version")
             if (verFile.exists() && verFile.readText(Charsets.UTF_8).trim() == GLOBAL_TOOLS_VERSION &&
-                File(dir, "apkbuild.sh").exists() && File(dir, "zipalign_py.py").exists()
+                File(dir, "apkbuild.sh").exists() && File(dir, "zipalign_py.py").exists() &&
+                File(dir, "newapp.sh").exists()
             ) {
                 return
             }
+            File(dir, "newapp.sh").writeText("""#!/data/data/com.termux/files/usr/bin/bash
+set -e
+PKG="${'$'}{1:-com.gg.myapp}"
+APP_NAME="${'$'}{2:-My App}"
+PKG_PATH="${'$'}{PKG//./\/}"
+OUT_NAME="${'$'}(echo "${'$'}APP_NAME" | tr ' ' '-' | tr -cd 'A-Za-z0-9_-').apk"
+
+mkdir -p "app/src/${'$'}PKG_PATH" "app/res/values" "app/res/drawable" "app/res/mipmap-anydpi-v26"
+
+cat <<MANIFEST_END > app/AndroidManifest.xml
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="${'$'}PKG"
+    android:versionCode="1"
+    android:versionName="1.0">
+    <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="33" />
+    <application
+        android:label="${'$'}APP_NAME"
+        android:icon="@mipmap/ic_launcher"
+        android:theme="@style/AppTheme"
+        android:allowBackup="true">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:screenOrientation="portrait">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
+MANIFEST_END
+
+cat <<'STYLES_END' > app/res/values/styles.xml
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_bg">#12141A</color>
+    <style name="AppTheme" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#12141A</item>
+        <item name="android:statusBarColor">#12141A</item>
+        <item name="android:navigationBarColor">#12141A</item>
+    </style>
+</resources>
+STYLES_END
+
+cat <<'ICON_FG_END' > app/res/drawable/ic_launcher_fg.xml
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path android:fillColor="#00E5FF" android:pathData="M54,22 L82,78 L54,66 L26,78 Z" />
+</vector>
+ICON_FG_END
+
+cat <<'ADAPTIVE_END' > app/res/mipmap-anydpi-v26/ic_launcher.xml
+<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/ic_launcher_bg" />
+    <foreground android:drawable="@drawable/ic_launcher_fg" />
+</adaptive-icon>
+ADAPTIVE_END
+
+if [ ! -f "app/src/${'$'}PKG_PATH/MainActivity.java" ]; then
+cat <<MAIN_JAVA_END > "app/src/${'$'}PKG_PATH/MainActivity.java"
+package ${'$'}PKG;
+
+import android.app.Activity;
+import android.os.Bundle;
+import android.view.Gravity;
+import android.widget.TextView;
+
+public class MainActivity extends Activity {
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        TextView tv = new TextView(this);
+        tv.setText("${'$'}APP_NAME");
+        tv.setTextColor(0xFFFFFFFF);
+        tv.setTextSize(24f);
+        tv.setGravity(Gravity.CENTER);
+        tv.setIncludeFontPadding(false);
+        setContentView(tv);
+    }
+}
+MAIN_JAVA_END
+fi
+
+cat <<BUILD_SH_END > build.sh
+#!/data/data/com.termux/files/usr/bin/bash
+set -e
+PKG="${'$'}PKG"
+OUT_APK="${'$'}OUT_NAME"
+TOOLS_DIR="/storage/emulated/0/.ggcode_tools"
+export TMPDIR="\${'$'}{PREFIX:-/data/data/com.termux/files/usr}/tmp"
+mkdir -p "\${'$'}TMPDIR"
+
+ANDROID_JAR=""
+for cand in "\${'$'}PREFIX/share/aapt2/android.jar" "\${'$'}PREFIX/share/java/android.jar" "\${'$'}PREFIX/lib/android.jar"; do
+  if [ -f "\${'$'}cand" ]; then ANDROID_JAR="\${'$'}cand"; break; fi
+done
+if [ -z "\${'$'}ANDROID_JAR" ]; then
+  ANDROID_JAR="\${'$'}(find "\${'$'}PREFIX" -name 'android.jar' 2>/dev/null | head -n 1)"
+fi
+if [ -z "\${'$'}ANDROID_JAR" ] || [ ! -f "\${'$'}ANDROID_JAR" ]; then
+  echo "ERROR: android.jar not found in \${'$'}PREFIX"
+  exit 1
+fi
+
+rm -rf build
+mkdir -p build/res_flat build/gen build/classes build/dex
+
+aapt2 compile --dir app/res -o build/res.zip
+aapt2 link -o build/res.apk -I "\${'$'}ANDROID_JAR" --manifest app/AndroidManifest.xml --java build/gen --min-sdk-version 21 --target-sdk-version 33 build/res.zip
+
+JAVA_FILES=\${'$'}(find build/gen app/src -name '*.java')
+javac -source 8 -target 8 -encoding UTF-8 -bootclasspath "\${'$'}ANDROID_JAR" -d build/classes \${'$'}JAVA_FILES
+
+CLASS_FILES=\${'$'}(find build/classes -name '*.class')
+d8 --min-api 21 --lib "\${'$'}ANDROID_JAR" --output build/dex \${'$'}CLASS_FILES
+
+python3 - <<'PY_PACK_END'
+import os, zipfile
+with zipfile.ZipFile("build/res.apk", "r") as zin, zipfile.ZipFile("build/unsigned.apk", "w") as zout:
+    for item in zin.infolist():
+        data = zin.read(item.filename)
+        if item.filename == "resources.arsc":
+            zi = zipfile.ZipInfo(item.filename)
+            zi.compress_type = zipfile.ZIP_STORED
+            zout.writestr(zi, data)
+        else:
+            zout.writestr(item, data)
+    for fn in sorted(os.listdir("build/dex")):
+        if fn.endswith(".dex"):
+            zout.write(os.path.join("build/dex", fn), arcname=fn, compress_type=zipfile.ZIP_DEFLATED)
+PY_PACK_END
+
+python3 "\${'$'}TOOLS_DIR/zipalign_py.py" build/unsigned.apk build/aligned.apk 4
+
+if [ ! -f debug.jks ]; then
+  keytool -genkeypair -keystore debug.jks -alias androiddebugkey \
+    -keyalg RSA -keysize 2048 -validity 10000 \
+    -storepass android -keypass android \
+    -dname "CN=GGCode Debug, O=GGCode, C=IN" >/dev/null 2>&1
+fi
+
+apksigner sign --ks debug.jks --ks-pass pass:android --key-pass pass:android \
+  --v1-signing-enabled true --v2-signing-enabled true \
+  --out "\${'$'}OUT_APK" build/aligned.apk
+
+apksigner verify "\${'$'}OUT_APK"
+python3 "\${'$'}TOOLS_DIR/check_apk.py" "\${'$'}OUT_APK" "\${'$'}PKG"
+echo "APK_BUILD_SUCCESS: \${'$'}(pwd)/\${'$'}OUT_APK"
+BUILD_SH_END
+
+chmod +x build.sh 2>/dev/null || true
+echo "SCAFFOLD_READY: pkg=${'$'}PKG app='${'$'}APP_NAME' src=app/src/${'$'}PKG_PATH/MainActivity.java build=build.sh out=${'$'}OUT_NAME"
+""", Charsets.UTF_8)
+            runCatching { File(dir, "newapp.sh").setExecutable(true, false) }
             File(dir, "sanitize_res.py").writeText("""import os
 import re
 import sys
@@ -1809,7 +1976,12 @@ python3 "${'$'}TOOLS_DIR/check_apk.py" "${'$'}OUT_APK" "${'$'}EXPECTED_PKG"
             "Project folder does not exist or is inaccessible: $projectRoot"
         }
 
-        val cleaned = relativePath.trim().replace('\\', '/')
+        val rawNorm = relativePath.trim().replace('\\', '/')
+        val cleaned = if (rawNorm == "/sdcard" || rawNorm.startsWith("/sdcard/")) {
+            "/storage/emulated/0" + rawNorm.removePrefix("/sdcard")
+        } else {
+            rawNorm
+        }
         val candidate = if (cleaned.isEmpty() || cleaned == ".") {
             rootFile
         } else {
@@ -2136,14 +2308,29 @@ python3 "${'$'}TOOLS_DIR/check_apk.py" "${'$'}OUT_APK" "${'$'}EXPECTED_PKG"
         content: String,
     ): Result<String> = runCatching {
         require(relativePath.isNotBlank()) { "Missing required 'path' argument for write_file." }
+        val rootDir = File(projectRoot).canonicalFile
         val file = resolveSafeFile(projectRoot, relativePath).getOrThrow()
         file.parentFile?.let { parent ->
             if (!parent.exists() && !parent.mkdirs()) {
                 error("Failed to create parent directory: ${parent.path}")
             }
         }
-        file.writeText(content, Charsets.UTF_8)
-        val lineCount = if (content.isEmpty()) 0 else content.lines().size
-        "Successfully wrote $relativePath ($lineCount lines, ${content.toByteArray(Charsets.UTF_8).size} bytes)."
+        val bytes = content.toByteArray(Charsets.UTF_8)
+        file.writeBytes(bytes)
+        val cleanedRel = runCatching { file.relativeTo(rootDir).path.replace('\\', '/') }
+            .getOrDefault(relativePath.trim().replace('\\', '/').trimStart('/'))
+        refreshSavedFileMemory(projectRoot, cleanedRel, file)
+        val lines = if (content.isEmpty()) emptyList() else content.lines()
+        val sha8 = runCatching {
+            java.security.MessageDigest.getInstance("SHA-256")
+                .digest(bytes).take(4).joinToString("") { "%02x".format(it) }
+        }.getOrDefault("ok")
+        val digest = extractSmartFileDigest(cleanedRel, lines)
+        buildString {
+            appendLine("Successfully wrote $cleanedRel (${lines.size} lines, ${bytes.size} bytes, sha256:$sha8).")
+            if (digest.isNotBlank()) {
+                append("Verified summary: $digest")
+            }
+        }.trimEnd()
     }
 }
