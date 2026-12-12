@@ -643,11 +643,28 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
                                 .toSet()
                             val currentSig = "${toolCall.name}::${toolCall.argumentsJson.trim()}"
 
+                            val sameFileReadCount = if (toolCall.name == AgentFileTools.TOOL_READ_FILE && toolCall.targetPath.isNotBlank()) {
+                                sinceLastEdit.flatMap { it.toolCalls }.count {
+                                    it.name == AgentFileTools.TOOL_READ_FILE &&
+                                        it.targetPath == toolCall.targetPath &&
+                                        it.status == ToolCallStatus.EXECUTED
+                                }
+                            } else 0
+                            val forceRefreshRead = toolCall.name == AgentFileTools.TOOL_READ_FILE &&
+                                toolCall.argumentsJson.contains(""force_refresh"") &&
+                                toolCall.argumentsJson.contains("true")
+
                             if (currentSig in prevSignatures) {
                                 repeatedCallCount++
                                 toolCall.copy(
                                     status = ToolCallStatus.FAILED,
-                                    resultOutput = "Loop guard: You already ran this exact ${toolCall.name} call with identical arguments. Do NOT repeat it—use run_termux to execute/verify or finish your response.",
+                                    resultOutput = "Loop guard: You already ran this exact ${toolCall.name} call with identical arguments. Do NOT repeat it — apply your edit with patch_file/write_file, run build/verify, or finish.",
+                                )
+                            } else if (sameFileReadCount >= 3 && !forceRefreshRead) {
+                                repeatedCallCount++
+                                toolCall.copy(
+                                    status = ToolCallStatus.FAILED,
+                                    resultOutput = "[GG CODE READ-LOOP BREAKER]: You already called read_file on '${toolCall.targetPath}' $sameFileReadCount times without editing it. STOP re-reading — use file_outline/search_in_files if you need a symbol location, or apply patch_file/write_file NOW.",
                                 )
                             } else {
                                 updateMessage(sessionId, assistantId) { msg ->
@@ -724,14 +741,31 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
                             msg.copy(toolCalls = updatedList)
                         }
 
-                        val stallNudge = if (readOnlyStreak >= 6 && callIndex == receivedToolCalls.lastIndex) {
-                            if (latestState.allActiveSkills.hasApkOrReaSkillEnabled()) {
-                                "\n\n[GG CODE ANTI-STALL]: You have spent $readOnlyStreak consecutive turns only reading/scanning without editing or building. STOP further inspection immediately and run the patch, compile, and sign steps now."
-                            } else {
-                                "\n\n[GG CODE ANTI-STALL]: You have spent $readOnlyStreak consecutive turns only reading/scanning without making edits. STOP further inspection immediately and apply the required code changes or finish your answer now."
+                        val sameErrorBreaker = if (finalCall.status == ToolCallStatus.FAILED && finalCall.resultOutput.isNotBlank()) {
+                            val currentErrSig = finalCall.resultOutput
+                                .lineSequence()
+                                .firstOrNull { it.contains("error", ignoreCase = true) || it.startsWith("Exit code:") || it.startsWith("Tool error:") }
+                                .orEmpty()
+                                .trim()
+                                .take(120)
+                            val prevSameError = currentErrSig.length >= 12 && latestSession.messages
+                                .filter { it.role == MessageRole.TOOL && it.toolName == finalCall.name }
+                                .takeLast(2)
+                                .any { it.content.contains(currentErrSig) }
+                            if (prevSameError) {
+                                "\n\n[GG CODE CIRCUIT-BREAKER]: The exact same error happened twice in a row. STOP repeating the same fix. State the root cause in 1-2 lines and apply a DIFFERENT approach."
+                            } else ""
+                        } else ""
+
+                        val stallNudge = buildString {
+                            append(sameErrorBreaker)
+                            if (readOnlyStreak >= 4 && callIndex == receivedToolCalls.lastIndex) {
+                                if (latestState.allActiveSkills.hasApkOrReaSkillEnabled()) {
+                                    append("\n\n[GG CODE ANTI-STALL]: You have spent $readOnlyStreak consecutive turns only reading/scanning without editing or building. STOP inspecting and run the patch, compile, and sign steps NOW.")
+                                } else {
+                                    append("\n\n[GG CODE ANTI-STALL]: You have spent $readOnlyStreak consecutive turns only reading/scanning without making edits. STOP inspecting and apply the required code changes or finish your answer NOW.")
+                                }
                             }
-                        } else {
-                            ""
                         }
                         appendMessage(
                             sessionId,

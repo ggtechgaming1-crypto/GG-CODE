@@ -163,6 +163,7 @@ class OpenAiClient {
                     activeMcpServers = activeMcpServers,
                     reasoningEffort = reasoningEffort,
                     isLocalOffline = candidate.isEffectiveLocal(),
+                    messages = messages,
                 )
 
                 val attempt = tryStreamSingleProvider(
@@ -507,6 +508,13 @@ class OpenAiClient {
         }
     }
 
+    private fun extractReadFilePath(msg: ChatMessage): String? {
+        if (msg.role != MessageRole.TOOL || msg.toolName != AgentFileTools.TOOL_READ_FILE) return null
+        val firstLine = msg.content.lineSequence().firstOrNull().orEmpty()
+        val m = Regex("""^File:\s+(.+?)\s+\(lines\s+\d+-\d+\s+of\s+\d+\)""").find(firstLine)
+        return m?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotBlank() }
+    }
+
     private fun trimMessagesForContext(
         messages: List<ChatMessage>,
         isLocalOffline: Boolean,
@@ -514,13 +522,27 @@ class OpenAiClient {
         val valid = messages.filterNot { it.isError }
         if (valid.isEmpty()) return emptyList()
 
-        val maxCharBudget = if (isLocalOffline) 8_000 else 64_000
+        // Protect the latest read_file output for up to 2 active files from compression (prevents read-loops)
+        val protectedReadIndices = mutableSetOf<Int>()
+        if (!isLocalOffline) {
+            val seenPaths = mutableSetOf<String>()
+            for (i in valid.indices.reversed()) {
+                val readPath = extractReadFilePath(valid[i]) ?: continue
+                if (seenPaths.add(readPath)) {
+                    protectedReadIndices.add(i)
+                    if (seenPaths.size >= 2) break
+                }
+            }
+        }
+
+        val maxCharBudget = if (isLocalOffline) 8_000 else 68_000
         val kept = ArrayDeque<ChatMessage>()
         var usedChars = 0
         var firstKeptIndex = valid.size
 
         for (index in valid.indices.reversed()) {
             val original = valid[index]
+            val isProtectedRead = index in protectedReadIndices
             val cleaned = if (isLocalOffline) {
                 val trimmedCalls = compactToolCalls(original.toolCalls, 400)
                 when {
@@ -536,14 +558,19 @@ class OpenAiClient {
                 val isLatestTurn = index >= valid.lastIndex - 7
                 val trimmedCalls = if (!isLatestTurn) compactToolCalls(original.toolCalls, 800) else original.toolCalls
                 when {
-                    !isLatestTurn && original.role == MessageRole.TOOL && original.content.length > 3_200 ->
-                        original.copy(content = original.content.take(3_200) + "\n...[compressed]", toolCalls = trimmedCalls)
-                    !isLatestTurn && original.role == MessageRole.ASSISTANT && original.content.length > 4_000 ->
-                        original.copy(content = original.content.take(4_000) + "\n...[compressed]", toolCalls = trimmedCalls)
+                    !isLatestTurn && !isProtectedRead && original.role == MessageRole.TOOL && original.content.length > 2_400 ->
+                        original.copy(content = original.content.take(2_400) + "\n...[compressed]", toolCalls = trimmedCalls)
+                    !isLatestTurn && original.role == MessageRole.ASSISTANT && original.content.length > 3_500 ->
+                        original.copy(content = original.content.take(3_500) + "\n...[compressed]", toolCalls = trimmedCalls)
                     trimmedCalls != original.toolCalls ->
                         original.copy(toolCalls = trimmedCalls)
                     else -> original
                 }
+            }
+
+            // Context-Cache Sync: if a read_file output was compressed, evict its read-cache lock so agent never deadlocks
+            if (!isProtectedRead && cleaned.content.length < original.content.length) {
+                extractReadFilePath(original)?.let { AgentFileTools.markFileEvictedFromContext(it) }
             }
 
             val toolChars = cleaned.toolCalls.sumOf { it.argumentsJson.length + it.name.length + 40 }
@@ -556,6 +583,13 @@ class OpenAiClient {
             kept.addFirst(cleaned)
             firstKeptIndex = index
             usedChars += msgChars
+        }
+
+        // Evict read-cache locks for any older read_file messages dropped outside the context window
+        if (firstKeptIndex > 0) {
+            for (i in 0 until firstKeptIndex) {
+                extractReadFilePath(valid[i])?.let { AgentFileTools.markFileEvictedFromContext(it) }
+            }
         }
 
         // Remove orphaned leading TOOL outputs that lost their parent ASSISTANT tool_call
@@ -796,6 +830,49 @@ class OpenAiClient {
         }
     }
 
+    private fun buildPinnedWorkingMemory(messages: List<ChatMessage>): String {
+        val valid = messages.filterNot { it.isError }
+        if (valid.isEmpty()) return ""
+        val lastUserIdx = valid.indexOfLast { it.role == MessageRole.USER }
+        if (lastUserIdx < 0) return ""
+        val goal = valid[lastUserIdx].content.replace(Regex("\s+"), " ").trim().take(260)
+        val afterUser = valid.drop(lastUserIdx + 1)
+        val toolTurns = afterUser.count { it.role == MessageRole.ASSISTANT && it.toolCalls.isNotEmpty() }
+        if (toolTurns == 0) return ""
+
+        val modifiedFiles = LinkedHashSet<String>()
+        var lastTermuxStatus = ""
+        for (msg in valid) {
+            for (tc in msg.toolCalls) {
+                if ((tc.name == AgentFileTools.TOOL_WRITE_FILE || tc.name == AgentFileTools.TOOL_PATCH_FILE) &&
+                    tc.status == com.example.data.ToolCallStatus.EXECUTED &&
+                    tc.targetPath.isNotBlank()
+                ) {
+                    modifiedFiles.add(tc.targetPath)
+                } else if (tc.name == AgentFileTools.TOOL_RUN_TERMUX && tc.resultOutput.isNotBlank()) {
+                    val firstLine = tc.resultOutput.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().take(120)
+                    val tag = if (tc.status == com.example.data.ToolCallStatus.FAILED) "FAILED" else "OK"
+                    lastTermuxStatus = "[$tag] $firstLine"
+                }
+            }
+        }
+
+        return buildString {
+            appendLine("[PINNED WORKING MEMORY — DO NOT LOSE TRACK]")
+            appendLine("Current Goal: $goal")
+            appendLine("Tool Turns This Task: $toolTurns")
+            if (modifiedFiles.isNotEmpty()) {
+                appendLine("Files Created/Modified: ${modifiedFiles.toList().takeLast(12).joinToString(", ")}")
+            }
+            if (lastTermuxStatus.isNotBlank()) {
+                appendLine("Latest Command Status: $lastTermuxStatus")
+            }
+            if (toolTurns >= 10) {
+                appendLine("Wrap-Up Reminder: You have used $toolTurns tool turns. Finish remaining edits, verify once, and report completion.")
+            }
+        }.trimEnd()
+    }
+
     private fun buildSystemPrompt(
         projectName: String,
         projectPath: String,
@@ -803,6 +880,7 @@ class OpenAiClient {
         activeMcpServers: List<McpServerConfig>,
         reasoningEffort: ReasoningEffort,
         isLocalOffline: Boolean = false,
+        messages: List<ChatMessage> = emptyList(),
     ): String = if (isLocalOffline) {
         buildString {
             appendLine("You are GG Code, a fast offline Android coding agent.")
@@ -824,14 +902,19 @@ class OpenAiClient {
         if (projectPath.isNotBlank()) {
             appendLine("Active Local Workspace Path: $projectPath")
             val toolListText = if (apkSkillEnabled) {
-                "list_files, read_file, write_file, patch_file, inspect_archive, and run_termux"
+                "list_files, search_in_files, file_outline, read_file, write_file, patch_file, inspect_archive, and run_termux"
             } else {
-                "list_files, read_file, write_file, patch_file, and run_termux"
+                "list_files, search_in_files, file_outline, read_file, write_file, patch_file, and run_termux"
             }
             appendLine("You have built-in workspace tools: $toolListText.")
-            appendLine("Always inspect existing files before modifying them, use patch_file for targeted edits, pass start_line/end_line on large files, and do NOT re-read UNCHANGED files. Once the requested task builds and passes verification, STOP immediately — do NOT do unrequested polish or extra rebuilds.")
+            appendLine("Smart Workflow (Zero Loops): Use file_outline or search_in_files first to locate exact line numbers, then read_file with start_line/end_line for targeted edits. Use patch_file for edits — if patch_file fails, copy directly from the closest-lines snippet returned in its error instead of re-reading the whole file. Once the task builds and passes verification, STOP immediately — do NOT do unrequested polish or extra rebuilds.")
             if (apkSkillEnabled) {
                 appendLine("Built-in APK Toolkit is pre-installed at /storage/emulated/0/.ggcode_tools/ (apkbuild.sh, zipalign_py.py, sanitize_res.py, strip_split_attrs.py, check_apk.py). Note: Termux has no native zipalign binary and requires --aapt /data/data/com.termux/files/usr/bin/aapt2; use 'bash /storage/emulated/0/.ggcode_tools/apkbuild.sh <decompiled_dir> <final_signed.apk> <expected_package>' to sanitize, strip App-Bundle splits, compile, 4-byte align, sign, and verify in one shot.")
+            }
+            val pinnedMemory = buildPinnedWorkingMemory(messages)
+            if (pinnedMemory.isNotBlank()) {
+                appendLine()
+                appendLine(pinnedMemory)
             }
             val readMemorySummary = AgentFileTools.buildReadMemoryPromptSummary(projectPath)
             if (readMemorySummary.isNotBlank()) {

@@ -30,6 +30,8 @@ object AgentFileTools {
     const val TOOL_INSPECT_ARCHIVE = "inspect_archive"
     const val TOOL_RUN_TERMUX = "run_termux"
     const val TOOL_PATCH_FILE = "patch_file"
+    const val TOOL_SEARCH_IN_FILES = "search_in_files"
+    const val TOOL_FILE_OUTLINE = "file_outline"
 
     private const val MAX_LIST_ENTRIES = 250
     private const val MAX_READ_CHARS = 26_000
@@ -54,6 +56,8 @@ object AgentFileTools {
         if (!offlineCompact) return allTools
         val offlineAllowed = buildSet {
             add(TOOL_LIST_FILES)
+            add(TOOL_SEARCH_IN_FILES)
+            add(TOOL_FILE_OUTLINE)
             add(TOOL_READ_FILE)
             add(TOOL_WRITE_FILE)
             add(TOOL_PATCH_FILE)
@@ -333,6 +337,52 @@ object AgentFileTools {
                     required = listOf("path", "old_text", "new_text"),
                 ),
             )
+            add(
+                buildToolSchema(
+                    name = TOOL_SEARCH_IN_FILES,
+                    description = "Fast workspace text/code search. Returns matching file paths and exact line numbers (up to 40 matches). Use this BEFORE read_file to locate functions, symbols, or errors.",
+                    properties = JsonObject().apply {
+                        add(
+                            "query",
+                            JsonObject().apply {
+                                addProperty("type", "string")
+                                addProperty("description", "Text to search for (prefix with 'regex:' for regex search).")
+                            },
+                        )
+                        add(
+                            "path",
+                            JsonObject().apply {
+                                addProperty("type", "string")
+                                addProperty("description", "Optional relative subdirectory or file path to restrict the search.")
+                            },
+                        )
+                        add(
+                            "case_sensitive",
+                            JsonObject().apply {
+                                addProperty("type", "boolean")
+                                addProperty("description", "Optional: true for case-sensitive search (default false).")
+                            },
+                        )
+                    },
+                    required = listOf("query"),
+                ),
+            )
+            add(
+                buildToolSchema(
+                    name = TOOL_FILE_OUTLINE,
+                    description = "Return a compact structural map (classes, methods, functions, XML components with exact line numbers) of a file. Use this BEFORE read_file on large files so you only read the exact lines needed.",
+                    properties = JsonObject().apply {
+                        add(
+                            "path",
+                            JsonObject().apply {
+                                addProperty("type", "string")
+                                addProperty("description", "Relative file path inside the active workspace.")
+                            },
+                        )
+                    },
+                    required = listOf("path"),
+                ),
+            )
         }
     }
 
@@ -387,6 +437,11 @@ object AgentFileTools {
         return when (name) {
             TOOL_LIST_FILES -> (path.ifBlank { "." }) to "List files in ${path.ifBlank { "project root" }}"
             TOOL_READ_FILE -> path to "Read file $path"
+            TOOL_FILE_OUTLINE -> path to "Outline file $path"
+            TOOL_SEARCH_IN_FILES -> {
+                val q = runCatching { JsonParser.parseString(argumentsJson).asJsonObject.get("query")?.asString }.getOrNull().orEmpty()
+                (path.ifBlank { "." }) to "Search '$q' in ${path.ifBlank { "workspace" }}"
+            }
             TOOL_WRITE_FILE -> path to content
             TOOL_GITHUB_READ -> "$repo/$path" to "GitHub read: $repo ${if (path.isNotBlank()) "($path)" else ""}"
             TOOL_GITHUB_ACTIONS_LOGS -> repo to "Read GitHub Actions logs for $repo"
@@ -434,6 +489,8 @@ object AgentFileTools {
             return when (normalizedTool) {
                 TOOL_LIST_FILES,
                 TOOL_READ_FILE,
+                TOOL_SEARCH_IN_FILES,
+                TOOL_FILE_OUTLINE,
                 TOOL_GITHUB_READ,
                 TOOL_GITHUB_ACTIONS_LOGS,
                 TOOL_FETCH_URL,
@@ -573,6 +630,18 @@ object AgentFileTools {
                 val replaceAll = args.get("replace_all")?.takeIf { !it.isJsonNull }?.asBoolean ?: false
                 patchFile(projectRoot, path, oldText, newText, replaceAll).getOrThrow()
             }
+            TOOL_SEARCH_IN_FILES -> {
+                require(projectRoot.isNotBlank()) { "No local project folder is configured for this session." }
+                val query = args.get("query")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
+                val subPath = args.get("path")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
+                val caseSensitive = args.get("case_sensitive")?.takeIf { !it.isJsonNull }?.asBoolean ?: false
+                searchInFiles(projectRoot, query, subPath, caseSensitive).getOrThrow()
+            }
+            TOOL_FILE_OUTLINE -> {
+                require(projectRoot.isNotBlank()) { "No local project folder is configured for this session." }
+                val path = args.get("path")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
+                fileOutline(projectRoot, path).getOrThrow()
+            }
             else -> error("Unknown tool: $toolName")
         }
     }
@@ -596,30 +665,267 @@ object AgentFileTools {
         }
         require(target.exists() && target.isFile) { "File not found: $relativePath" }
 
-        val content = target.readText(Charsets.UTF_8)
+        val rawContent = target.readText(Charsets.UTF_8)
+        val usesCrlf = rawContent.contains("\r\n")
+        val content = if (usesCrlf) rawContent.replace("\r\n", "\n") else rawContent
+        val normOld = oldText.replace("\r\n", "\n")
+        val normNew = newText.replace("\r\n", "\n")
+
         var count = 0
         var searchFrom = 0
         while (true) {
-            val foundAt = content.indexOf(oldText, searchFrom)
+            val foundAt = content.indexOf(normOld, searchFrom)
             if (foundAt < 0) break
             count++
-            searchFrom = foundAt + oldText.length
-        }
-        require(count > 0) {
-            "old_text was not found in $relativePath. Call read_file first to copy the exact existing lines."
-        }
-        require(replaceAll || count == 1) {
-            "old_text matched $count times in $relativePath. Include more surrounding context lines or set replace_all=true."
+            searchFrom = foundAt + normOld.length
         }
 
-        val updated = if (replaceAll) {
-            content.replace(oldText, newText)
-        } else {
-            content.replaceFirst(oldText, newText)
+        if (count > 0) {
+            require(replaceAll || count == 1) {
+                "old_text matched $count times in $relativePath. Include more surrounding context lines or set replace_all=true."
+            }
+            val updatedNorm = if (replaceAll) {
+                content.replace(normOld, normNew)
+            } else {
+                content.replaceFirst(normOld, normNew)
+            }
+            val finalContent = if (usesCrlf) updatedNorm.replace("\n", "\r\n") else updatedNorm
+            target.writeText(finalContent, Charsets.UTF_8)
+            refreshSavedFileMemory(projectRoot, cleanedRel, target)
+            return@runCatching "Patched $relativePath successfully ($count replacement(s), ${finalContent.length} chars)."
         }
-        target.writeText(updated, Charsets.UTF_8)
-        refreshSavedFileMemory(projectRoot, cleanedRel, target)
-        "Patched $relativePath successfully ($count replacement(s), ${updated.length} chars)."
+
+        // Fallback 1: whitespace-tolerant line-block matching
+        val fileLines = content.split("\n")
+        val oldLines = normOld.split("\n")
+        val trimmedOld = oldLines.map { it.trim() }
+        val fuzzyStarts = mutableListOf<Int>()
+        if (oldLines.isNotEmpty() && fileLines.size >= oldLines.size) {
+            for (i in 0..(fileLines.size - oldLines.size)) {
+                var allMatch = true
+                for (k in oldLines.indices) {
+                    if (fileLines[i + k].trim() != trimmedOld[k]) {
+                        allMatch = false
+                        break
+                    }
+                }
+                if (allMatch) fuzzyStarts.add(i)
+            }
+        }
+
+        if (fuzzyStarts.size == 1 || (replaceAll && fuzzyStarts.isNotEmpty())) {
+            val newLines = normNew.split("\n")
+            val resultLines = mutableListOf<String>()
+            var idx = 0
+            val matchSet = fuzzyStarts.toSet()
+            while (idx < fileLines.size) {
+                if (idx in matchSet) {
+                    resultLines.addAll(newLines)
+                    idx += oldLines.size
+                } else {
+                    resultLines.add(fileLines[idx])
+                    idx++
+                }
+            }
+            val updatedNorm = resultLines.joinToString("\n")
+            val finalContent = if (usesCrlf) updatedNorm.replace("\n", "\r\n") else updatedNorm
+            target.writeText(finalContent, Charsets.UTF_8)
+            refreshSavedFileMemory(projectRoot, cleanedRel, target)
+            return@runCatching "Patched $relativePath successfully via whitespace-tolerant match (${fuzzyStarts.size} replacement(s), ${finalContent.length} chars)."
+        }
+
+        if (fuzzyStarts.size > 1) {
+            error("old_text fuzzy-matched ${fuzzyStarts.size} places in $relativePath (lines ${fuzzyStarts.map { it + 1 }.take(6)}). Include 2-3 more surrounding lines or set replace_all=true.")
+        }
+
+        // Failure: return closest-matching 24-line snippet so agent does NOT need to re-read whole file
+        val snippet = buildClosestPatchSnippet(fileLines, trimmedOld)
+        error(
+            buildString {
+                appendLine("old_text was not found in $relativePath.")
+                if (snippet.isNotBlank()) {
+                    appendLine("Closest matching lines in $relativePath (copy exact text below and retry patch_file directly — do NOT re-read the whole file):")
+                    append(snippet)
+                } else {
+                    append("Use file_outline or search_in_files to locate the exact lines, then retry patch_file.")
+                }
+            }.trimEnd(),
+        )
+    }
+
+    private fun buildClosestPatchSnippet(fileLines: List<String>, trimmedOld: List<String>): String {
+        if (fileLines.isEmpty()) return ""
+        val anchors = trimmedOld.filter { it.length >= 4 }.take(8)
+        if (anchors.isEmpty()) return ""
+        val anchorTokens = anchors
+            .flatMap { Regex("[A-Za-z_][A-Za-z0-9_]{2,}").findAll(it).map { m -> m.value }.toList() }
+            .distinct()
+            .take(14)
+
+        var bestLine = -1
+        var bestScore = 0
+        for (i in fileLines.indices) {
+            val lineTrim = fileLines[i].trim()
+            if (lineTrim.isEmpty()) continue
+            var score = 0
+            for (a in anchors) {
+                if (lineTrim == a) score += 20
+                else if (lineTrim.contains(a) || a.contains(lineTrim)) score += 8
+            }
+            for (tok in anchorTokens) {
+                if (lineTrim.contains(tok)) score += 3
+            }
+            if (score > bestScore) {
+                bestScore = score
+                bestLine = i
+            }
+        }
+        if (bestLine < 0 || bestScore < 6) return ""
+        val from = (bestLine - 6).coerceAtLeast(0)
+        val to = (bestLine + 17).coerceAtMost(fileLines.lastIndex)
+        return buildString {
+            for (i in from..to) {
+                appendLine("${i + 1} | ${fileLines[i]}")
+            }
+        }.trimEnd()
+    }
+
+    fun markFileEvictedFromContext(relativePath: String) {
+        val cleanRel = relativePath.trim().replace('\\', '/').trimStart('/')
+        if (cleanRel.isBlank()) return
+        val suffix = "::$cleanRel"
+        val toRemove = sessionReadCache.keys.filter { it.endsWith(suffix) }
+        toRemove.forEach { sessionReadCache.remove(it) }
+    }
+
+    fun searchInFiles(
+        projectRoot: String,
+        query: String,
+        subPath: String = "",
+        caseSensitive: Boolean = false,
+    ): Result<String> = runCatching {
+        require(query.isNotBlank()) { "Missing required 'query' argument for search_in_files." }
+        val rootDir = File(projectRoot).canonicalFile
+        val startTarget = if (subPath.isBlank()) rootDir else resolveSafeFile(projectRoot, subPath).getOrThrow()
+        require(startTarget.exists()) { "Search path not found: $subPath" }
+
+        val isRegex = query.startsWith("regex:")
+        val pattern = if (isRegex) {
+            val rawPat = query.removePrefix("regex:")
+            if (caseSensitive) Regex(rawPat) else Regex(rawPat, RegexOption.IGNORE_CASE)
+        } else null
+        val needle = if (caseSensitive) query else query.lowercase(Locale.US)
+
+        val binaryExts = setOf("png", "jpg", "jpeg", "webp", "gif", "ico", "apk", "aab", "jar", "zip", "dex", "so", "class", "o", "ttf", "otf", "mp3", "wav", "ogg", "mp4", "onnx", "gguf", "bin", "jks", "keystore")
+        val matches = mutableListOf<String>()
+        var filesScanned = 0
+        var totalChars = 0
+        val maxMatches = 40
+        val maxOutChars = 4_200
+
+        fun scanFile(file: File) {
+            if (matches.size >= maxMatches || totalChars >= maxOutChars) return
+            if (!file.isFile || !file.canRead() || file.length() > 512_000L) return
+            val ext = file.extension.lowercase(Locale.US)
+            if (ext in binaryExts) return
+            filesScanned++
+            val rel = file.canonicalFile.relativeTo(rootDir).path.replace('\\', '/')
+            runCatching {
+                file.useLines(Charsets.UTF_8) { seq ->
+                    var lineNo = 0
+                    for (line in seq) {
+                        lineNo++
+                        val hit = if (pattern != null) {
+                            pattern.containsMatchIn(line)
+                        } else if (caseSensitive) {
+                            line.contains(needle)
+                        } else {
+                            line.lowercase(Locale.US).contains(needle)
+                        }
+                        if (hit) {
+                            val row = "$rel:$lineNo: ${line.trim().take(140)}"
+                            matches.add(row)
+                            totalChars += row.length + 1
+                            if (matches.size >= maxMatches || totalChars >= maxOutChars) break
+                        }
+                    }
+                }
+            }
+        }
+
+        fun walk(dir: File, depth: Int) {
+            if (depth > 8 || matches.size >= maxMatches || totalChars >= maxOutChars) return
+            if (dir.isFile) {
+                scanFile(dir)
+                return
+            }
+            val children = dir.listFiles()?.sortedBy { it.name } ?: return
+            for (child in children) {
+                if (child.isDirectory) {
+                    if (child.name in IGNORED_DIRS) continue
+                    walk(child, depth + 1)
+                } else {
+                    scanFile(child)
+                }
+                if (matches.size >= maxMatches || totalChars >= maxOutChars) break
+            }
+        }
+
+        walk(startTarget, 0)
+        if (matches.isEmpty()) {
+            "No matches found for '$query' (scanned $filesScanned files)."
+        } else {
+            val truncatedNote = if (matches.size >= maxMatches || totalChars >= maxOutChars) {
+                "\n... (capped at ${matches.size} matches; refine 'query' or 'path' to narrow results)"
+            } else ""
+            "Search results for '$query' (${matches.size} match(es), $filesScanned files scanned):\n" +
+                matches.joinToString("\n") + truncatedNote
+        }
+    }
+
+    fun fileOutline(
+        projectRoot: String,
+        relativePath: String,
+    ): Result<String> = runCatching {
+        require(relativePath.isNotBlank()) { "Missing required 'path' argument for file_outline." }
+        val file = resolveSafeFile(projectRoot, relativePath).getOrThrow()
+        require(file.exists() && file.isFile) { "File not found: $relativePath" }
+        val lines = file.readLines(Charsets.UTF_8)
+        if (lines.isEmpty()) return@runCatching "Outline of $relativePath (0 lines — empty file)"
+
+        val lower = relativePath.lowercase(Locale.US)
+        val entries = mutableListOf<String>()
+        if (lower.endsWith(".xml")) {
+            val xmlRegex = Regex("""<(manifest|application|activity|service|receiver|provider|uses-sdk|uses-permission)\b|android:id="@\+?id/[^"]+"""")
+            lines.forEachIndexed { idx, line ->
+                if (entries.size < 90 && xmlRegex.containsMatchIn(line)) {
+                    entries.add("L${idx + 1} | ${line.trim().take(120)}")
+                }
+            }
+        } else {
+            val codeRegex = Regex(
+                """^\s*(package\s+|(?:public|private|protected|internal|abstract|final|static|open|sealed|data|override|suspend|\s)*\b(?:class|interface|object|enum|fun|def|function|struct)\b|(?:public|private|protected)\s+(?:static\s+)?(?:final\s+)?(?:synchronized\s+)?[\w<>\[\], ?]+\s+[a-zA-Z_]\w*\s*\()""",
+            )
+            lines.forEachIndexed { idx, line ->
+                val t = line.trim()
+                if (entries.size < 110 && t.isNotEmpty() && !t.startsWith("//") && !t.startsWith("*") && codeRegex.containsMatchIn(line)) {
+                    entries.add("L${idx + 1} | ${t.take(120)}")
+                }
+            }
+        }
+
+        buildString {
+            appendLine("Outline of $relativePath (${lines.size} lines):")
+            if (entries.isEmpty()) {
+                appendLine("(No standard class/function declarations found — showing first 12 non-blank lines)")
+                lines.forEachIndexed { idx, l ->
+                    if (l.isNotBlank() && idx < 30) appendLine("L${idx + 1} | ${l.trim().take(100)}")
+                }
+            } else {
+                entries.forEach { appendLine(it) }
+            }
+            append("Tip: Call read_file with start_line/end_line to inspect only the specific lines you need.")
+        }
     }
 
     private fun containsRiskyShellCommand(command: String): Boolean {
@@ -1785,14 +2091,16 @@ python3 "${'$'}TOOLS_DIR/check_apk.py" "${'$'}OUT_APK" "${'$'}EXPECTED_PKG"
         val builder = StringBuilder()
         builder.appendLine("File: $relativePath (lines $from-$to of ${lines.size})")
         var wasTruncated = false
+        var lastIncludedLine = from - 1
         for (lineNum in from..to) {
             val lineText = "$lineNum | ${lines[lineNum - 1]}\n"
             if (builder.length + lineText.length > MAX_READ_CHARS) {
-                builder.append("... (truncated at $MAX_READ_CHARS characters; specify start_line/end_line to read more)")
+                builder.append("... (truncated at $MAX_READ_CHARS chars at line $lastIncludedLine/${lines.size}; pass start_line=${lastIncludedLine + 1} or use file_outline)")
                 wasTruncated = true
                 break
             }
             builder.append(lineText)
+            lastIncludedLine = lineNum
         }
 
         val digest = extractSmartFileDigest(cleanRel, lines)
@@ -1802,7 +2110,12 @@ python3 "${'$'}TOOLS_DIR/check_apk.py" "${'$'}OUT_APK" "${'$'}EXPECTED_PKG"
         } else {
             mutableSetOf()
         }
-        existingRanges.add(rangeKey)
+        val recordedRangeKey = if (wasTruncated && lastIncludedLine >= from) {
+            "$from:$lastIncludedLine"
+        } else {
+            rangeKey
+        }
+        existingRanges.add(recordedRangeKey)
 
         sessionReadCache[cacheKey] = SessionReadRecord(
             fingerprint = fingerprint,
