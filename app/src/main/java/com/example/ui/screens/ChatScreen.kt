@@ -175,12 +175,15 @@ fun ChatScreen(
         if (!voiceState.isSpeaking) speakingMessageId = null
     }
 
-    LaunchedEffect(voiceState.spokenText, voiceState.isListening) {
-        if (voiceState.spokenText.isNotBlank() && !voiceState.isListening) {
-            inputText = if (inputText.isBlank()) {
-                voiceState.spokenText
-            } else {
-                inputText.trimEnd() + " " + voiceState.spokenText
+    LaunchedEffect(voiceState.isFinalResult, voiceState.spokenText) {
+        if (voiceState.isFinalResult && voiceState.spokenText.isNotBlank()) {
+            val spoken = voiceState.spokenText.trim()
+            if (!inputText.trimEnd().endsWith(spoken)) {
+                inputText = if (inputText.isBlank()) {
+                    spoken
+                } else {
+                    inputText.trimEnd() + " " + spoken
+                }
             }
             onClearSpokenInput()
         }

@@ -17,6 +17,7 @@ data class VoiceUiState(
     val isSpeaking: Boolean = false,
     val ttsEnabled: Boolean = true,
     val spokenText: String = "",
+    val isFinalResult: Boolean = false,
     val errorMessage: String? = null
 )
 
@@ -89,13 +90,16 @@ class VoiceManager(private val context: Context) {
         }
 
         stopSpeaking()
+        var sessionConsumed = false
         speechRecognizer?.destroy()
         speechRecognizer = SpeechRecognizer.createSpeechRecognizer(context).apply {
             setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) {
+                    sessionConsumed = false
                     _voiceState.value = _voiceState.value.copy(
                         isListening = true,
                         spokenText = "",
+                        isFinalResult = false,
                         errorMessage = null
                     )
                 }
@@ -104,11 +108,11 @@ class VoiceManager(private val context: Context) {
                 override fun onRmsChanged(rmsdB: Float) {}
                 override fun onBufferReceived(buffer: ByteArray?) {}
 
-                override fun onEndOfSpeech() {
-                    _voiceState.value = _voiceState.value.copy(isListening = false)
-                }
+                override fun onEndOfSpeech() {}
 
                 override fun onError(error: Int) {
+                    if (sessionConsumed) return
+                    sessionConsumed = true
                     val msg = when (error) {
                         SpeechRecognizer.ERROR_AUDIO -> "Audio recording me dikkat aayi."
                         SpeechRecognizer.ERROR_NO_MATCH -> "Aawaz saaf nahi thi, dobara bolein."
@@ -118,25 +122,33 @@ class VoiceManager(private val context: Context) {
                     }
                     _voiceState.value = _voiceState.value.copy(
                         isListening = false,
+                        isFinalResult = false,
                         errorMessage = msg
                     )
                 }
 
                 override fun onResults(results: Bundle?) {
+                    if (sessionConsumed) return
+                    sessionConsumed = true
                     val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    val bestMatch = matches?.firstOrNull().orEmpty()
+                    val bestMatch = matches?.firstOrNull().orEmpty().trim()
                     _voiceState.value = _voiceState.value.copy(
                         isListening = false,
                         spokenText = bestMatch,
+                        isFinalResult = bestMatch.isNotBlank(),
                         errorMessage = null
                     )
                 }
 
                 override fun onPartialResults(partialResults: Bundle?) {
+                    if (sessionConsumed) return
                     val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     val partial = matches?.firstOrNull().orEmpty()
                     if (partial.isNotBlank()) {
-                        _voiceState.value = _voiceState.value.copy(spokenText = partial)
+                        _voiceState.value = _voiceState.value.copy(
+                            spokenText = partial,
+                            isFinalResult = false
+                        )
                     }
                 }
 
@@ -160,7 +172,7 @@ class VoiceManager(private val context: Context) {
     }
 
     fun clearSpokenText() {
-        _voiceState.value = _voiceState.value.copy(spokenText = "")
+        _voiceState.value = _voiceState.value.copy(spokenText = "", isFinalResult = false)
     }
 
     fun release() {
