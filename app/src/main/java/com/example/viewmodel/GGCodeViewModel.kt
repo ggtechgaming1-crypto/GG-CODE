@@ -651,7 +651,7 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
                                 }
                             } else 0
                             val forceRefreshRead = toolCall.name == AgentFileTools.TOOL_READ_FILE &&
-                                toolCall.argumentsJson.contains(""force_refresh"") &&
+                                toolCall.argumentsJson.contains("\"force_refresh\"") &&
                                 toolCall.argumentsJson.contains("true")
 
                             if (currentSig in prevSignatures) {

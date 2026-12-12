@@ -835,7 +835,7 @@ class OpenAiClient {
         if (valid.isEmpty()) return ""
         val lastUserIdx = valid.indexOfLast { it.role == MessageRole.USER }
         if (lastUserIdx < 0) return ""
-        val goal = valid[lastUserIdx].content.replace(Regex("\s+"), " ").trim().take(260)
+        val goal = valid[lastUserIdx].content.replace(Regex("\\s+"), " ").trim().take(260)
         val afterUser = valid.drop(lastUserIdx + 1)
         val toolTurns = afterUser.count { it.role == MessageRole.ASSISTANT && it.toolCalls.isNotEmpty() }
         if (toolTurns == 0) return ""
