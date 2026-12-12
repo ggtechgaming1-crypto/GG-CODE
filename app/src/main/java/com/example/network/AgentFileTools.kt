@@ -1072,7 +1072,7 @@ object AgentFileTools {
 set -e
 PKG="${'$'}{1:-com.gg.myapp}"
 APP_NAME="${'$'}{2:-My App}"
-PKG_PATH="${'$'}{PKG//./\/}"
+PKG_PATH="${'$'}(echo "${'$'}PKG" | tr '.' '/')"
 OUT_NAME="${'$'}(echo "${'$'}APP_NAME" | tr ' ' '-' | tr -cd 'A-Za-z0-9_-').apk"
 
 mkdir -p "app/src/${'$'}PKG_PATH" "app/res/values" "app/res/drawable" "app/res/mipmap-anydpi-v26"
@@ -2230,8 +2230,10 @@ python3 "${'$'}TOOLS_DIR/check_apk.py" "${'$'}OUT_APK" "${'$'}EXPECTED_PKG"
         require(file.exists() && file.isFile) { "File not found: $relativePath" }
         require(file.canRead()) { "File is not readable (check All Files Access permission): $relativePath" }
 
-        val cleanRel = relativePath.trim().replace('\\', '/').trimStart('/')
-        val canonicalRoot = File(projectRoot).canonicalFile.path
+        val canonicalRootFile = File(projectRoot).canonicalFile
+        val canonicalRoot = canonicalRootFile.path
+        val cleanRel = runCatching { file.relativeTo(canonicalRootFile).path.replace('\\', '/') }
+            .getOrDefault(relativePath.trim().replace('\\', '/').trimStart('/'))
         val fingerprint = computeFileFingerprint(file)
         val rangeKey = "${startLine ?: 1}:${endLine ?: -1}"
         val cacheKey = "${sessionKey.ifBlank { "default" }}::$canonicalRoot::$cleanRel"
@@ -2261,7 +2263,7 @@ python3 "${'$'}TOOLS_DIR/check_apk.py" "${'$'}OUT_APK" "${'$'}EXPECTED_PKG"
         val to = (endLine ?: lines.size).coerceIn(from, lines.size)
 
         val builder = StringBuilder()
-        builder.appendLine("File: $relativePath (lines $from-$to of ${lines.size})")
+        builder.appendLine("File: $cleanRel (lines $from-$to of ${lines.size})")
         var wasTruncated = false
         var lastIncludedLine = from - 1
         for (lineNum in from..to) {

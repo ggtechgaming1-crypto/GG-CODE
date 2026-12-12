@@ -390,6 +390,7 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 var finishedNaturally = false
                 var readOnlyStreak = 0
+                var consecutiveRepeatTurns = 0
                 for (turn in 0 until maxTurns) {
                     val snapshot = _uiState.value
                     val currentSession = snapshot.sessions.firstOrNull { it.id == sessionId } ?: break
@@ -658,6 +659,11 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
                             val forceRefreshRead = toolCall.name == AgentFileTools.TOOL_READ_FILE &&
                                 toolCall.argumentsJson.contains("\"force_refresh\"") &&
                                 toolCall.argumentsJson.contains("true")
+                            val hasLineRange = toolCall.name == AgentFileTools.TOOL_READ_FILE &&
+                                toolCall.argumentsJson.contains("\"start_line\"")
+                            val hitReadLoop = toolCall.name == AgentFileTools.TOOL_READ_FILE &&
+                                !forceRefreshRead &&
+                                ((!hasLineRange && sameFileReadCount >= 2) || sameFileReadCount >= 5)
 
                             if (currentSig in prevSignatures) {
                                 repeatedCallCount++
@@ -665,8 +671,7 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
                                     status = ToolCallStatus.FAILED,
                                     resultOutput = "Loop guard: You already ran this exact ${toolCall.name} call with identical arguments. Do NOT repeat it — apply your edit with patch_file/write_file, run build/verify, or finish.",
                                 )
-                            } else if (sameFileReadCount >= 3 && !forceRefreshRead) {
-                                repeatedCallCount++
+                            } else if (hitReadLoop) {
                                 toolCall.copy(
                                     status = ToolCallStatus.FAILED,
                                     resultOutput = "[GG CODE READ-LOOP BREAKER]: You already called read_file on '${toolCall.targetPath}' $sameFileReadCount times without editing it. STOP re-reading — use file_outline/search_in_files if you need a symbol location, or apply patch_file/write_file NOW.",
@@ -812,8 +817,21 @@ class GGCodeViewModel(application: Application) : AndroidViewModel(application) 
                         )
                     }
                     if (repeatedCallCount > 0 && repeatedCallCount == receivedToolCalls.size) {
-                        finishedNaturally = true
-                        break
+                        consecutiveRepeatTurns++
+                        if (consecutiveRepeatTurns >= 2) {
+                            appendMessage(
+                                sessionId,
+                                ChatMessage(
+                                    role = MessageRole.ASSISTANT,
+                                    content = "Stopped automatic loop because the same tool call repeated twice in a row. Review the latest tool output above or send a follow-up instruction.",
+                                    timestamp = System.currentTimeMillis(),
+                                ),
+                            )
+                            finishedNaturally = true
+                            break
+                        }
+                    } else {
+                        consecutiveRepeatTurns = 0
                     }
                 }
                 if (!finishedNaturally) {
